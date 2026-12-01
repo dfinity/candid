@@ -1184,38 +1184,40 @@ impl<'b> NominalState<'_, 'b> {
 }
 
 /// The `#`s delimiting a raw string literal holding `s`: one more than the longest run that
-/// follows a `"` in `s`, so nothing in `s` can close the literal.
-fn raw_string_hashes(s: &str) -> String {
+/// follows a `"` in `s`, so nothing in `s` can close the literal. `None` when that exceeds the 255
+/// `#`s Rust allows.
+fn raw_string_hashes(s: &str) -> Option<String> {
     let longest = s
         .split('"')
         .skip(1)
         .map(|rest| rest.bytes().take_while(|&b| b == b'#').count())
         .max()
         .unwrap_or(0);
-    "#".repeat(longest + 1)
+    (longest < 255).then(|| "#".repeat(longest + 1))
 }
 
-/// Encode `s` as a Rust raw string literal whose value is exactly `s`.
+/// Encode `s` as a Rust string literal whose value is exactly `s`.
 ///
-/// A raw string ends at the first `"` followed by its own number of `#`s, and backslash escapes
-/// do not apply inside it. Candid text reaching here (e.g. a quoted field label, which the Candid
-/// pretty-printer writes as `"x\"#..."`) can therefore contain `"#`, so a fixed delimiter would let
-/// it close the literal and be parsed as Rust.
+/// A raw string is used when it can hold `s`, as it keeps the text readable. It ends at the first
+/// `"` followed by its own number of `#`s, and backslash escapes do not apply inside it. Candid
+/// text reaching here (e.g. a quoted field label, which the Candid pretty-printer writes as
+/// `"x\"#..."`) can therefore contain `"#`, so a fixed delimiter would let it close the literal and
+/// be parsed as Rust. When no delimiter fits, every special character is escaped instead.
 pub(crate) fn rust_raw_string(s: &str) -> String {
-    let hashes = raw_string_hashes(s);
-    format!("r{hashes}\"{s}\"{hashes}")
+    match raw_string_hashes(s) {
+        Some(hashes) => format!("r{hashes}\"{s}\"{hashes}"),
+        None => format!("\"{}\"", s.escape_debug()),
+    }
 }
 
 /// Encode `s` as a Rust byte string literal whose value is exactly the UTF-8 bytes of `s`.
 ///
-/// A raw byte string is used when it can hold `s` (ASCII only), as it keeps the text readable;
-/// otherwise every byte is escaped.
+/// A raw byte string is used when it can hold `s` (ASCII only, and a delimiter fits, as for
+/// [`rust_raw_string`]); otherwise every byte is escaped.
 pub(crate) fn rust_byte_string(s: &str) -> String {
-    if s.is_ascii() {
-        let hashes = raw_string_hashes(s);
-        format!("br{hashes}\"{s}\"{hashes}")
-    } else {
-        format!("b\"{}\"", s.as_bytes().escape_ascii())
+    match raw_string_hashes(s) {
+        Some(hashes) if s.is_ascii() => format!("br{hashes}\"{s}\"{hashes}"),
+        _ => format!("b\"{}\"", s.as_bytes().escape_ascii()),
     }
 }
 

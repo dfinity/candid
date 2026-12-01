@@ -155,12 +155,20 @@ const USE_TYPE_CONFIG: &str = r#"
 ListInner.record.tail.use_type = "Box<List>"
 "#;
 
-/// Closes `r#"…"#` (and, for the second, `r##"…"##`) and leaves a well-formed statement behind,
-/// so the generated test would still compile and run the injected code.
-const RAW_STRING_BREAKOUTS: [&str; 2] = [
-    r##""x\"#; let marker = 0; let candid_src = r#""##,
-    r###""x\"##; let marker = 0; let candid_src = r##""###,
-];
+/// Names that would end a raw string literal with a fixed delimiter.
+///
+/// The first two close `r#"…"#` and `r##"…"##` and leave a well-formed statement behind, so the
+/// generated test would still compile and run the injected code. The last two sit at Rust's limit
+/// of 255 `#`s per delimiter: a quote followed by 254 `#`s still fits in a raw string, one followed
+/// by 255 does not and must be escaped instead.
+fn raw_string_breakouts() -> Vec<String> {
+    vec![
+        r##""x\"#; let marker = 0; let candid_src = r#""##.to_string(),
+        r###""x\"##; let marker = 0; let candid_src = r##""###.to_string(),
+        format!(r#""x\"{}""#, "#".repeat(254)),
+        format!(r#""x\"{}""#, "#".repeat(255)),
+    ]
+}
 
 /// The test function generated for `use_type`, and the value of its `candid_src` literal.
 fn use_type_test(content: &str) -> (syn::ItemFn, String) {
@@ -204,7 +212,8 @@ fn use_type_test_keeps_field_labels_inside_the_candid_source_literal() {
         None,
     );
     let (plain_fn, _) = use_type_test(&plain);
-    for label in RAW_STRING_BREAKOUTS {
+    for label in raw_string_breakouts() {
+        let label = label.as_str();
         let content = compile_did_with(
             &USE_TYPE_DID.replace("{label}", label),
             USE_TYPE_CONFIG,
@@ -265,10 +274,9 @@ fn stub_metadata(content: &str) -> (usize, Vec<u8>) {
 fn stub_metadata_keeps_method_names_inside_the_byte_string_literal() {
     let did = |name: &str| format!("service : {{ {name} : () -> () }}");
     let plain = compile_did_with(&did("plain"), "", Some("stub"));
-    for name in RAW_STRING_BREAKOUTS
-        .into_iter()
-        .chain([r##""non-ASCII é and \"#""##])
-    {
+    let mut names = raw_string_breakouts();
+    names.push(r##""non-ASCII é and \"#""##.to_string());
+    for name in &names {
         let content = compile_did_with(&did(name), "", Some("stub"));
         // The stub's function is named after the method, so compare item kinds only.
         let kinds = |c: &str| {
