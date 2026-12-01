@@ -215,13 +215,14 @@ impl<'a> State<'a> {
         let src = candid::pretty::candid::pp_init_args(&env, std::slice::from_ref(src))
             .pretty(80)
             .to_string();
+        let src = rust_raw_string(&src);
         let match_path = self.state.config_source.get("use_type").unwrap().join(".");
         let test_name = use_type.replace(|c: char| !c.is_ascii_alphanumeric(), "_");
         let body = format!(
             r##"#[test]
 fn test_{test_name}() {{
   // Generated from {match_path}.use_type = "{use_type}"
-  let candid_src = r#"{src}"#;
+  let candid_src = {src};
   candid_parser::utils::check_rust_type::<{use_type}>(candid_src).unwrap();
 }}"##
         );
@@ -1182,6 +1183,42 @@ impl<'b> NominalState<'_, 'b> {
     }
 }
 
+/// The `#`s delimiting a raw string literal holding `s`: one more than the longest run that
+/// follows a `"` in `s`, so nothing in `s` can close the literal.
+fn raw_string_hashes(s: &str) -> String {
+    let longest = s
+        .split('"')
+        .skip(1)
+        .map(|rest| rest.bytes().take_while(|&b| b == b'#').count())
+        .max()
+        .unwrap_or(0);
+    "#".repeat(longest + 1)
+}
+
+/// Encode `s` as a Rust raw string literal whose value is exactly `s`.
+///
+/// A raw string ends at the first `"` followed by its own number of `#`s, and backslash escapes
+/// do not apply inside it. Candid text reaching here (e.g. a quoted field label, which the Candid
+/// pretty-printer writes as `"x\"#..."`) can therefore contain `"#`, so a fixed delimiter would let
+/// it close the literal and be parsed as Rust.
+pub(crate) fn rust_raw_string(s: &str) -> String {
+    let hashes = raw_string_hashes(s);
+    format!("r{hashes}\"{s}\"{hashes}")
+}
+
+/// Encode `s` as a Rust byte string literal whose value is exactly the UTF-8 bytes of `s`.
+///
+/// A raw byte string is used when it can hold `s` (ASCII only), as it keeps the text readable;
+/// otherwise every byte is escaped.
+pub(crate) fn rust_byte_string(s: &str) -> String {
+    if s.is_ascii() {
+        let hashes = raw_string_hashes(s);
+        format!("br{hashes}\"{s}\"{hashes}")
+    } else {
+        format!("b\"{}\"", s.as_bytes().escape_ascii())
+    }
+}
+
 fn get_hbs() -> handlebars::Handlebars<'static> {
     use handlebars::*;
     let mut hbs = Handlebars::new();
@@ -1198,6 +1235,21 @@ fn get_hbs() -> handlebars::Handlebars<'static> {
              -> HelperResult {
                 let s = h.param(0).unwrap().value().as_str().unwrap();
                 out.write(&s.escape_debug().to_string())?;
+                Ok(())
+            },
+        ),
+    );
+    hbs.register_helper(
+        "rust_byte_string",
+        Box::new(
+            |h: &Helper,
+             _: &Handlebars,
+             _: &Context,
+             _: &mut RenderContext,
+             out: &mut dyn Output|
+             -> HelperResult {
+                let s = h.param(0).unwrap().value().as_str().unwrap();
+                out.write(&rust_byte_string(s))?;
                 Ok(())
             },
         ),
