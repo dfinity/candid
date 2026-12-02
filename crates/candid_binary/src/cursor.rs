@@ -110,8 +110,23 @@ impl<'a> Cursor<'a> {
         self.reader.position()
     }
 
-    pub(crate) fn fail<T>(&self, rejection: Rejection) -> Read<T> {
-        self.reader.fail(self.position(), rejection)
+    pub(crate) fn fail<T>(&mut self, rejection: Rejection) -> Read<T> {
+        let at = self.position();
+        self.reader.fail(at, rejection)
+    }
+
+    /// What a receiver returned, as the answer for its value. Once the message is
+    /// rejected, that is the first rejection, which the receiver may have dropped or
+    /// followed with another. An `Err` the receiver made elsewhere, such as in another
+    /// decoder, rejects this message too: it is kept as the first.
+    pub(crate) fn returned<T>(&mut self, v: Read<T>) -> Read<T> {
+        if let Some(e) = self.reader.rejected() {
+            return Err(e.clone());
+        }
+        match v {
+            Ok(v) => Ok(v),
+            Err(e) => self.reader.reject(e),
+        }
     }
 
     /// A new receiver's table: forget the answers about the last one.
@@ -162,8 +177,12 @@ impl<'a> Cursor<'a> {
         Ok(())
     }
 
-    /// Count one value handed to the receiver against [`Limits::received`].
+    /// Count one value handed to the receiver against [`Limits::received`]. Nothing is
+    /// handed out once the message is rejected: the rejection is returned instead.
     pub(crate) fn receive(&mut self) -> Read<()> {
+        if let Some(e) = self.reader.rejected() {
+            return Err(e.clone());
+        }
         if self.received >= self.limits.received {
             return self.fail(Rejection::TooManyReceived);
         }
@@ -273,7 +292,7 @@ impl<'a> Cursor<'a> {
     /// The check of a record's value (`lean/Candid/Wire.lean`, "Termination"): a record
     /// entered where as many records as the table has entries started already has no
     /// value.
-    pub(crate) fn record_stall(&self, table: &TypeTable, stall: usize) -> Read<()> {
+    pub(crate) fn record_stall(&mut self, table: &TypeTable, stall: usize) -> Read<()> {
         if stall < table.len() {
             Ok(())
         } else {
