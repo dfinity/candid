@@ -39,8 +39,9 @@ use crate::value_reader::{Decode, ValueReader};
 ///
 /// Its first error decides the message. It returns that error from the call that made
 /// it, and again from every later call, [`Decoder::finish`] among them. That holds even
-/// when a receiver drops an error it was given: an error can leave the decoder in the
-/// middle of a value, and nothing read from there means anything.
+/// when a receiver drops an error it was given, and an `Err` a receiver returns from
+/// elsewhere, such as another decoder, rejects the message too: an error can leave the
+/// decoder in the middle of a value, and nothing read from there means anything.
 pub struct Decoder<'a> {
     cursor: Cursor<'a>,
     header: Header,
@@ -125,12 +126,7 @@ impl<'a> Decoder<'a> {
         self.cursor.new_receiver();
         let table = self.header.table();
         let v = read(ValueReader::new(&mut self.cursor, table, value, expected)?);
-        // The first rejection, which the receiver may have dropped or followed with
-        // another.
-        if let Some(e) = self.cursor.reader.rejected() {
-            return Err(e.clone());
-        }
-        let v = v?;
+        let v = self.cursor.returned(v)?;
         self.cursor.settle(table)?;
         if v.is_none() {
             self.failed = true;

@@ -47,11 +47,16 @@ impl<'a> Reader<'a> {
         &self.bytes[self.position..]
     }
 
-    /// A rejection at `position`. The first is kept, as [`Reader::rejected`].
+    /// A rejection at `position`, unless the message is rejected already: then the
+    /// first rejection, which decides it.
     pub(crate) fn fail<T>(&mut self, position: usize, rejection: Rejection) -> Read<T> {
-        let e = DecodeError::new(position, rejection);
-        self.rejected.get_or_insert_with(|| e.clone());
-        Err(e)
+        self.reject(DecodeError::new(position, rejection))
+    }
+
+    /// `e` as the rejection, unless the message is rejected already: then the first
+    /// rejection. The first is kept, as [`Reader::rejected`].
+    pub(crate) fn reject<T>(&mut self, e: DecodeError) -> Read<T> {
+        Err(self.rejected.get_or_insert(e).clone())
     }
 
     /// The first rejection, if there has been one.
