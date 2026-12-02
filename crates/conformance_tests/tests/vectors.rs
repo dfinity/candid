@@ -31,8 +31,35 @@ use candid_types::{Composite, FieldId, Primitive, RawTypeTable, Slot, TypeRef, T
 use serde_json::Value;
 
 mod common;
+#[path = "common/rust_types.rs"]
+mod rust_types;
 
 use common::*;
+use rust_types::{Answer, RustType};
+
+/// The Rust types asked, and how many arguments each was asked to read.
+struct Rust {
+    types: Vec<RustType>,
+    asked: BTreeMap<&'static str, usize>,
+}
+
+impl Rust {
+    /// Each Rust type that is one of `receiver`'s argument types reads `bytes` at it, as
+    /// `decode_at` did, and must get `answer`.
+    fn read(&mut self, bytes: &[u8], receiver: &Header, answer: &Answer) -> Result<(), String> {
+        for (index, &t) in receiver.types().iter().enumerate() {
+            let t = receiver.table().root(t).expect("a header's types resolve");
+            for r in self.types.iter().filter(|r| r.is(t)) {
+                let got = r.read(bytes, receiver, index, oracle_limits());
+                agree(&got == answer, || {
+                    format!("argument {index} read as {}: {got:?}", r.name)
+                })?;
+                *self.asked.entry(r.name).or_default() += 1;
+            }
+        }
+        Ok(())
+    }
+}
 
 fn vectors_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/vectors")
@@ -49,6 +76,10 @@ fn conformance_vectors() {
     assert!(!files.is_empty(), "no vector files found");
 
     let mut asked: BTreeMap<&'static str, usize> = BTreeMap::new();
+    let mut rust = Rust {
+        types: rust_types::all(),
+        asked: BTreeMap::new(),
+    };
     let mut failures = Vec::new();
     for file in &files {
         let text = std::fs::read_to_string(file).unwrap();
@@ -57,7 +88,7 @@ fn conformance_vectors() {
         assert_eq!(suite["version"], 0, "{}", file.display());
         for vector in suite["vectors"].as_array().unwrap() {
             let id = vector["id"].as_str().unwrap();
-            match ask(vector) {
+            match ask(vector, &mut rust) {
                 Ok(kind) => *asked.entry(kind).or_default() += 1,
                 Err(e) => failures.push(format!("{}: {id}: {e}", file.display())),
             }
@@ -86,10 +117,19 @@ fn conformance_vectors() {
         );
     }
     println!("{asked:?}");
+    // Every Rust type asked is the type of some vector's argument.
+    let unasked: Vec<_> = rust
+        .types
+        .iter()
+        .map(|r| r.name)
+        .filter(|name| !rust.asked.contains_key(name))
+        .collect();
+    println!("{:?}", rust.asked);
+    assert!(unasked.is_empty(), "no vector reads as {unasked:?}");
 }
 
 /// Ask one vector. Returns its kind on agreement.
-fn ask(vector: &Value) -> Result<&'static str, String> {
+fn ask(vector: &Value, rust: &mut Rust) -> Result<&'static str, String> {
     let kind = vector["kind"].as_str().ok_or("kind is not a string")?;
     match kind {
         "hash" => {
@@ -155,7 +195,9 @@ fn ask(vector: &Value) -> Result<&'static str, String> {
             let receiver = Header::new(table, vec![root]).map_err(|e| e.to_string())?;
             // A rejection is a failure or an error, such as an undefined coercion -- but not a
             // resource limit, which is no answer.
-            let got = match decode_at(&bytes, &receiver) {
+            let answer = decode_at(&bytes, &receiver);
+            rust.read(&bytes, &receiver, &answer)?;
+            let got = match answer {
                 Ok(got) => got,
                 Err(e) if !e.rejection().is_resource_limit() => None,
                 Err(e) => return Err(format!("written at from and read at to: {e}")),
@@ -180,6 +222,10 @@ fn ask(vector: &Value) -> Result<&'static str, String> {
             let header = candid_binary::Decoder::new(&bytes);
             let receiver = read_header(&v["types"])?;
             let got = decode_at(&bytes, &receiver);
+            // A costly message is no answer to compare.
+            if v["expect"] != "costly" {
+                rust.read(&bytes, &receiver, &got)?;
+            }
             if v["expect"] == "reject" {
                 return match got {
                     Ok(None) => Ok("decode (rejected: a value does not coerce)"),
@@ -470,6 +516,14 @@ fn reaches_infinite_option(table: &TypeTable, root: Slot) -> bool {
     false
 }
 
+/// The values the oracle decodes before it calls a message costly (`costlyLimit` in
+/// `lean/Candid/Wire.lean`), which counts them as `Limits::values` does.
+fn oracle_limits() -> Limits {
+    let mut limits = Limits::default();
+    limits.values = 10_000;
+    limits
+}
+
 /// Read a message at the receiver's types, within the values the oracle decodes before
 /// it calls a message costly (`costlyLimit` in `lean/Candid/Wire.lean`), which counts
 /// them as `Limits::values` does. `None` if a value does not coerce.
@@ -477,9 +531,7 @@ fn decode_at(
     bytes: &[u8],
     receiver: &Header,
 ) -> Result<Option<Vec<candid_value::Value>>, DecodeError> {
-    let mut limits = Limits::default();
-    limits.values = 10_000;
-    let mut decoder = Decoder::with_limits(bytes, limits)?;
+    let mut decoder = Decoder::with_limits(bytes, oracle_limits())?;
     let mut values = Vec::new();
     for &t in receiver.types() {
         let expected = receiver.table().root(t).expect("a header's types resolve");

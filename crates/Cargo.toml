@@ -3,7 +3,7 @@
 # works in (REWRITE.md, Section 5).
 
 [workspace]
-members = ["candid_binary", "candid_types", "candid_value", "conformance_tests"]
+members = ["candid", "candid_binary", "candid_types", "candid_value", "conformance_tests"]
 resolver = "3"
 
 [workspace.package]
@@ -14,6 +14,7 @@ repository = "https://github.com/dfinity/candid"
 publish = false
 
 [workspace.dependencies]
+candid = { path = "candid" }
 candid_types = { path = "candid_types" }
 candid_binary = { path = "candid_binary" }
 candid_value = { path = "candid_value" }

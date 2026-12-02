@@ -147,8 +147,8 @@ impl Encode for Value {
         match self {
             Value::Null => writer.null(),
             Value::Bool(b) => writer.bool(*b),
-            Value::Nat(n) => writer.nat(&n.to_le_bytes()),
-            Value::Int(i) => writer.int(&i.to_le_bytes()),
+            Value::Nat(n) => n.encode(writer),
+            Value::Int(i) => i.encode(writer),
             Value::Nat8(n) => writer.nat8(*n),
             Value::Nat16(n) => writer.nat16(*n),
             Value::Nat32(n) => writer.nat32(*n),
@@ -161,13 +161,7 @@ impl Encode for Value {
             Value::Float64(f) => writer.float64(f.get()),
             Value::Text(s) => writer.text(s),
             Value::Opt(v) => v.encode(writer.opt()?),
-            Value::Vec(values) => {
-                let mut elements = writer.vec(values.len())?;
-                for v in values {
-                    v.encode(elements.element()?)?;
-                }
-                elements.finish()
-            }
+            Value::Vec(values) => Value::encode_slice(values, writer),
             Value::Blob(bytes) => writer.blob(bytes),
             Value::Record(record) => {
                 let mut fields = writer.record()?;
@@ -196,12 +190,8 @@ impl<'a> Decode<'a> for Value {
                 Primitive::Reserved => reader.reserved()?.map(|()| Value::Null),
                 Primitive::Empty => reader.empty()?.map(|never| match never {}),
                 Primitive::Bool => reader.bool()?.map(Value::Bool),
-                Primitive::Nat => reader
-                    .nat()?
-                    .map(|n| Value::Nat(Nat::from_le_bytes(&n.to_le_bytes()))),
-                Primitive::Int => reader
-                    .int()?
-                    .map(|i| Value::Int(Int::from_le_bytes(&i.to_le_bytes()))),
+                Primitive::Nat => Nat::try_decode(reader)?.map(Value::Nat),
+                Primitive::Int => Int::try_decode(reader)?.map(Value::Int),
                 Primitive::Nat8 => reader.nat8()?.map(Value::Nat8),
                 Primitive::Nat16 => reader.nat16()?.map(Value::Nat16),
                 Primitive::Nat32 => reader.nat32()?.map(Value::Nat32),

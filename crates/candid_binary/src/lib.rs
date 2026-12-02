@@ -39,6 +39,7 @@ mod error;
 mod header;
 mod leb128;
 mod reader;
+mod standard;
 mod value_reader;
 mod writer;
 

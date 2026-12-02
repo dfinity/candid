@@ -41,6 +41,13 @@ pub trait Decode<'a>: Sized {
     /// *failure*, which an enclosing `opt` turns into `null`; `Err` if the message is
     /// rejected.
     fn try_decode(reader: ValueReader<'_, 'a>) -> Result<Option<Self>, DecodeError>;
+
+    /// Read a `vec` of this type: what `Vec<T>` does. One element at a time, unless a
+    /// type has a faster way: `u8` takes them as a blob, in one step
+    /// ([`ValueReader::blob`]), which is the same answer.
+    fn try_decode_vec(reader: ValueReader<'_, 'a>) -> Result<Option<Vec<Self>>, DecodeError> {
+        reader.vec(Self::try_decode)
+    }
 }
 
 /// A `nat`, as the message has it: read it out at the size the receiver wants.

@@ -9,10 +9,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
+name = "candid"
+version = "1.0.0-dev"
+dependencies = [
+ "candid_binary",
+ "candid_types",
+ "candid_value",
+ "ic_principal",
+]
+
+[[package]]
 name = "candid_binary"
 version = "0.0.0"
 dependencies = [
  "candid_types",
+ "ic_principal",
 ]
 
 [[package]]
@@ -34,6 +45,7 @@ dependencies = [
 name = "conformance_tests"
 version = "0.0.0"
 dependencies = [
+ "candid",
  "candid_binary",
  "candid_types",
  "candid_value",
