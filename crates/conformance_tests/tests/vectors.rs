@@ -50,10 +50,7 @@ impl Rust {
         for (index, &t) in receiver.types().iter().enumerate() {
             let t = receiver.table().root(t).expect("a header's types resolve");
             for r in self.types.iter().filter(|r| r.is(t)) {
-                let got = r.read(bytes, receiver, index, oracle_limits());
-                agree(&got == answer, || {
-                    format!("argument {index} read as {}: {got:?}", r.name)
-                })?;
+                r.agrees(bytes, receiver, index, oracle_limits(), answer)?;
                 *self.asked.entry(r.name).or_default() += 1;
             }
         }

@@ -74,6 +74,8 @@ primitive! {
     u8 => Nat8, u16 => Nat16, u32 => Nat32, u64 => Nat64,
     i8 => Int8, i16 => Int16, i32 => Int32, i64 => Int64,
     f32 => Float32, f64 => Float64,
+    u128 => Nat, i128 => Int,
+    usize => Nat64, isize => Int64,
     str => Text, String => Text,
     Principal => Principal,
     Nat => Nat, Int => Int,

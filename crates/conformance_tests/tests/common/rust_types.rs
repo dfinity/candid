@@ -3,10 +3,12 @@
 //! type. The answer must be `Value`'s -- the same values, the same failure, the same
 //! rejection at the same byte -- with the Rust value, written at its own type and read
 //! back as a `Value`, in place of `Value`'s. So each Rust type both decodes the vector and
-//! encodes back.
+//! encodes back. The one exception is a value the Rust type cannot hold, as `u128` holds
+//! only some `nat`s: where `Value` reads one, the Rust type must reject the message for
+//! it ([`Rejection::OutOfRange`]).
 
 use candid::{CandidType, Decode, Int, Nat, Principal, TypeBuilder};
-use candid_binary::{DecodeError, Decoder, Encoder, Header, Limits};
+use candid_binary::{DecodeError, Decoder, Encoder, Header, Limits, Rejection};
 use candid_types::{Root, Slot, TypeTable, is_equivalent};
 use candid_value::Value;
 
@@ -21,10 +23,17 @@ pub(crate) struct RustType {
     /// Read `bytes` at `receiver`, argument `index` as this type and the others as
     /// `Value`s, within `limits`.
     read: fn(&[u8], &Header, usize, Limits) -> Answer,
+    /// Whether this type holds a value of its Candid type.
+    holds: fn(&Value) -> bool,
 }
 
 impl RustType {
     fn of<R: CandidType + for<'a> Decode<'a>>() -> RustType {
+        RustType::holding::<R>(|_| true)
+    }
+
+    /// A type that holds only the values `holds` says it does.
+    fn holding<R: CandidType + for<'a> Decode<'a>>(holds: fn(&Value) -> bool) -> RustType {
         let mut types = TypeBuilder::new();
         let slot = types.add::<R>();
         RustType {
@@ -32,6 +41,7 @@ impl RustType {
             table: types.finish().expect("a Rust type's table is well formed"),
             slot,
             read: read_as::<R>,
+            holds,
         }
     }
 
@@ -46,15 +56,29 @@ impl RustType {
         is_equivalent(self.root(), t)
     }
 
-    /// `bytes` read at `receiver`, argument `index` as this type.
-    pub(crate) fn read(
+    /// `bytes` read at `receiver`, argument `index` as this type, compared with `answer`,
+    /// `Value`'s.
+    pub(crate) fn agrees(
         &self,
         bytes: &[u8],
         receiver: &Header,
         index: usize,
         limits: Limits,
-    ) -> Answer {
-        (self.read)(bytes, receiver, index, limits)
+        answer: &Answer,
+    ) -> Result<(), String> {
+        let got = (self.read)(bytes, receiver, index, limits);
+        let ok = match answer {
+            Ok(Some(values)) if !(self.holds)(&values[index]) => matches!(
+                &got,
+                Err(e) if matches!(e.rejection(), Rejection::OutOfRange { .. })
+            ),
+            _ => &got == answer,
+        };
+        if ok {
+            Ok(())
+        } else {
+            Err(format!("argument {index} read as {}: {got:?}", self.name))
+        }
     }
 }
 
@@ -111,7 +135,13 @@ pub(crate) fn all() -> Vec<RustType> {
     macro_rules! of {
         ($($t:ty),* $(,)?) => { vec![$(RustType::of::<$t>()),*] };
     }
-    of![
+    let mut all = vec![
+        RustType::holding::<u128>(|v| matches!(v, Value::Nat(n) if u128::try_from(n).is_ok())),
+        RustType::holding::<i128>(|v| matches!(v, Value::Int(i) if i128::try_from(i).is_ok())),
+        RustType::of::<usize>(),
+        RustType::of::<isize>(),
+    ];
+    all.extend(of![
         (),
         bool,
         u8,
@@ -144,5 +174,6 @@ pub(crate) fn all() -> Vec<RustType> {
         Vec<u8>,
         Vec<Option<Nat>>,
         Box<Nat>,
-    ]
+    ]);
+    all
 }

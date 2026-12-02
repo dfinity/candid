@@ -44,9 +44,10 @@ impl core::error::Error for DecodeError {}
 /// One reason a message is rejected (`lean/Spec/Binary.md`).
 ///
 /// All are rejections the spec requires, except the resource limits it allows (Section
-/// 9), which [`Rejection::is_resource_limit`] tells apart, and two that are bugs in a
+/// 9), which [`Rejection::is_resource_limit`] tells apart, two that are bugs in a
 /// receiver rather than in the message: [`Rejection::ReceiverMismatch`] and
-/// [`Rejection::FieldNotExpected`].
+/// [`Rejection::FieldNotExpected`], and one that is the receiver's choice of
+/// representation: [`Rejection::OutOfRange`].
 ///
 /// The rejections the model gives are its `Rejection`s (`lean/Candid/Wire.lean`), by the
 /// same names, at the same byte: the start of the item rejected
@@ -150,6 +151,13 @@ pub enum Rejection {
     /// Not the message's fault: the receiver asked for a record field its type does not
     /// have, or not in ascending order of id, which is a bug in the receiver.
     FieldNotExpected(FieldId),
+    /// Not the message's fault: a value of the receiver's type that the receiver's
+    /// representation cannot hold, such as a `nat` past `u128::MAX` read into a `u128`
+    /// ([`ValueReader::fit`](crate::ValueReader::fit)).
+    OutOfRange {
+        /// The receiver's type for the value.
+        expected: Slot,
+    },
 }
 
 impl Rejection {
@@ -222,6 +230,10 @@ impl fmt::Display for Rejection {
             Rejection::ReceiverMismatch { expected, method } => write!(
                 f,
                 "the receiver read a {method} where its type is {expected:?}"
+            ),
+            Rejection::OutOfRange { expected } => write!(
+                f,
+                "a value of type {expected:?} that the receiver cannot hold"
             ),
             Rejection::FieldNotExpected(id) => write!(
                 f,

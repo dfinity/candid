@@ -7,6 +7,8 @@
 //! | `u8`, `u16`, `u32`, `u64` | `nat8`, `nat16`, `nat32`, `nat64` |
 //! | `i8`, `i16`, `i32`, `i64` | `int8`, `int16`, `int32`, `int64` |
 //! | `f32`, `f64` | `float32`, `float64` |
+//! | `u128`, `i128` | `nat`, `int` |
+//! | `usize`, `isize` | `nat64`, `int64` |
 //! | `str`, `String`, `&str` | `text` |
 //! | `Principal`, with the `ic_principal` feature | `principal` |
 //! | `Option<T>` | `opt T` |
@@ -19,8 +21,11 @@
 //! ([`Rejection::ReceiverMismatch`](crate::Rejection::ReceiverMismatch)). The facade's
 //! `CandidType` gives each the type it stands for.
 //!
-//! `usize`, `isize`, `u128` and `i128` are not here: each stands for a Candid type with
-//! values it cannot hold, on some target or on all.
+//! `u128` and `i128` hold only some of their type's values, and so do `usize` and `isize`
+//! where they are smaller than 64 bits, as on wasm32. They read the others as a rejection
+//! ([`Rejection::OutOfRange`](crate::Rejection::OutOfRange), through
+//! [`ValueReader::fit`]), never as a value they are not, and never as a failure, which an
+//! enclosing `opt` would make `null`.
 
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -68,6 +73,57 @@ primitive! {
     u16 => nat16, u32 => nat32, u64 => nat64,
     i8 => int8, i16 => int16, i32 => int32, i64 => int64,
     f32 => float32, f64 => float64,
+}
+
+impl Encode for u128 {
+    fn encode(&self, writer: ValueWriter<'_>) -> Result<(), EncodeError> {
+        writer.nat(&self.to_le_bytes())
+    }
+}
+
+impl Decode<'_> for u128 {
+    fn try_decode(reader: ValueReader<'_, '_>) -> Outcome<u128> {
+        reader.fit(|r| r.nat(), |n| n.to_u128())
+    }
+}
+
+impl Encode for i128 {
+    fn encode(&self, writer: ValueWriter<'_>) -> Result<(), EncodeError> {
+        writer.int(&self.to_le_bytes())
+    }
+}
+
+impl Decode<'_> for i128 {
+    fn try_decode(reader: ValueReader<'_, '_>) -> Outcome<i128> {
+        reader.fit(|r| r.int(), |i| i.to_i128())
+    }
+}
+
+/// `nat64`, whatever the target's pointer width, so that a message does not depend on it.
+impl Encode for usize {
+    fn encode(&self, writer: ValueWriter<'_>) -> Result<(), EncodeError> {
+        // No target has pointers wider than 64 bits.
+        writer.nat64(*self as u64)
+    }
+}
+
+impl Decode<'_> for usize {
+    fn try_decode(reader: ValueReader<'_, '_>) -> Outcome<usize> {
+        reader.fit(|r| r.nat64(), |n| usize::try_from(n).ok())
+    }
+}
+
+/// `int64`, whatever the target's pointer width.
+impl Encode for isize {
+    fn encode(&self, writer: ValueWriter<'_>) -> Result<(), EncodeError> {
+        writer.int64(*self as i64)
+    }
+}
+
+impl Decode<'_> for isize {
+    fn try_decode(reader: ValueReader<'_, '_>) -> Outcome<isize> {
+        reader.fit(|r| r.int64(), |i| isize::try_from(i).ok())
+    }
 }
 
 /// `nat8`, and a `vec` of them as a blob.
@@ -240,7 +296,105 @@ mod tests {
     use super::*;
     use crate::{Encoder, Header};
     use alloc::vec;
+    use alloc::vec::Vec;
     use candid_types::TypeTable;
+
+    use crate::{Decoder, Rejection};
+
+    /// One argument at `slot` in `entries`, written by `write`.
+    fn message(
+        entries: Vec<Composite>,
+        slot: Slot,
+        write: impl FnOnce(ValueWriter<'_>) -> Result<(), EncodeError>,
+    ) -> (TypeTable, Vec<u8>) {
+        let table = candid_types::RawTypeTable::from(entries).check().unwrap();
+        let mut e = Encoder::new(Header::new(table.clone(), vec![slot]).unwrap());
+        write(e.argument().unwrap()).unwrap();
+        (table, e.finish().unwrap())
+    }
+
+    /// 2^128, one past `u128::MAX`, as its bytes.
+    fn past_u128() -> Vec<u8> {
+        let mut bytes = vec![0; 16];
+        bytes.push(1);
+        bytes
+    }
+
+    #[test]
+    fn a_value_the_receiver_cannot_hold_is_rejected() {
+        let (none, bytes) = message(vec![], Slot::NAT, |w| w.nat(&past_u128()));
+        let mut d = Decoder::new(&bytes).unwrap();
+        let start = d.position();
+        let e = d
+            .argument::<u128>(none.root(Slot::NAT).unwrap())
+            .unwrap_err();
+        let want = Rejection::OutOfRange {
+            expected: Slot::NAT,
+        };
+        assert_eq!((e.position(), e.rejection()), (start, &want));
+        // It decides the message.
+        assert_eq!(d.finish(), Err(e));
+        // `u128::MAX` is held.
+        let (none, bytes) = message(vec![], Slot::NAT, |w| w.nat(&[0xff; 16]));
+        let mut d = Decoder::new(&bytes).unwrap();
+        assert_eq!(
+            d.argument::<u128>(none.root(Slot::NAT).unwrap()),
+            Ok(Some(u128::MAX))
+        );
+        d.finish().unwrap();
+        // Below `i128::MIN`: -2^128, in two's complement.
+        let mut below = vec![0; 16];
+        below.push(0xff);
+        let (none, bytes) = message(vec![], Slot::INT, |w| w.int(&below));
+        let mut d = Decoder::new(&bytes).unwrap();
+        let e = d
+            .argument::<i128>(none.root(Slot::INT).unwrap())
+            .unwrap_err();
+        assert_eq!(
+            e.rejection(),
+            &Rejection::OutOfRange {
+                expected: Slot::INT
+            }
+        );
+    }
+
+    #[test]
+    fn under_an_opt_it_is_not_null() {
+        let opt = vec![Composite::Opt(Slot::NAT)];
+        let at = Slot::Ref(candid_types::TypeRef::new(0));
+        let (table, bytes) = message(opt, at, |w| w.opt()?.nat(&past_u128()));
+        let mut d = Decoder::new(&bytes).unwrap();
+        let got = d.argument::<Option<u128>>(table.root(at).unwrap());
+        assert_eq!(
+            got.map_err(|e| e.rejection().clone()),
+            Err(Rejection::OutOfRange {
+                expected: Slot::NAT
+            })
+        );
+    }
+
+    #[test]
+    fn a_narrower_representation() {
+        // As `usize` reads a `nat64` on wasm32.
+        let (none, bytes) = message(vec![], Slot::NAT64, |w| w.nat64(1 << 32));
+        let narrow = |r: ValueReader<'_, '_>| r.fit(|r| r.nat64(), |n| u32::try_from(n).ok());
+        let mut d = Decoder::new(&bytes).unwrap();
+        let e = d
+            .argument_with(none.root(Slot::NAT64).unwrap(), narrow)
+            .unwrap_err();
+        assert_eq!(
+            e.rejection(),
+            &Rejection::OutOfRange {
+                expected: Slot::NAT64
+            }
+        );
+        let (none, bytes) = message(vec![], Slot::NAT64, |w| w.nat64(u32::MAX.into()));
+        let mut d = Decoder::new(&bytes).unwrap();
+        assert_eq!(
+            d.argument_with(none.root(Slot::NAT64).unwrap(), narrow),
+            Ok(Some(u32::MAX))
+        );
+    }
 
     #[test]
     fn none_is_written_only_at_an_opt() {

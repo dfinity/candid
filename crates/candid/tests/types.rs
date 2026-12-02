@@ -41,6 +41,10 @@ fn primitives() {
     assert_type::<i64>(vec![], Slot::INT64);
     assert_type::<f32>(vec![], Slot::FLOAT32);
     assert_type::<f64>(vec![], Slot::FLOAT64);
+    assert_type::<u128>(vec![], Slot::NAT);
+    assert_type::<i128>(vec![], Slot::INT);
+    assert_type::<usize>(vec![], Slot::NAT64);
+    assert_type::<isize>(vec![], Slot::INT64);
     assert_type::<str>(vec![], Slot::TEXT);
     assert_type::<String>(vec![], Slot::TEXT);
     assert_type::<&str>(vec![], Slot::TEXT);
@@ -253,6 +257,10 @@ fn values_come_back() {
     round_trip(i16::MIN);
     round_trip(i32::MIN);
     round_trip(i64::MIN);
+    round_trip(u128::MAX);
+    round_trip(i128::MIN);
+    round_trip(usize::MAX);
+    round_trip(isize::MIN);
     round_trip(1.5f32);
     round_trip(-0.25f64);
     round_trip(String::from("héllo"));

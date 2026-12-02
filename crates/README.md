@@ -384,12 +384,18 @@ not yet proved.
       slots of the type's generic arguments, interned first: no `TypeId`, so a type with
       lifetimes needs no `'static` stand-in. `Encode` and `Decode` for Rust's own types are
       in `candid_binary`, which owns the traits, `Principal`'s behind its `ic_principal`
-      feature, since that crate is not `no_std`. `Nat` and `Int` are in `candid_value`. The
-      integers are the fixed-size ones: `usize`, `isize`, `u128` and `i128` each stand for a
-      type with values they cannot hold, and wait for a way to reject those. Wherever a
+      feature, since that crate is not `no_std`. `Nat` and `Int` are in `candid_value`.
+      `u128` and `i128` are `nat` and `int`, and `usize` and `isize` are `nat64` and `int64`
+      on every target, as in 0.10. Each holds only some of its type's values -- `usize`
+      on wasm32 -- and reads the others through `ValueReader::fit`, which rejects the
+      message (`Rejection::OutOfRange`): the value is of the receiver's type, so it is not
+      a failure, which an enclosing `opt` would make `null`, and not the message's fault,
+      like `ReceiverMismatch`. The hand-written vectors have numbers just past 128 bits
+      for it. Wherever a
       `decode` or `coerce` vector's argument has the type of one of some thirty Rust types,
       `conformance_tests` reads it again as that type, and requires `Value`'s answer,
-      rejections and their bytes included. No vector's type is a tuple's, so tuples are
+      rejections and their bytes included, or `OutOfRange` where the type cannot hold the
+      value `Value` reads. No vector's type is a tuple's, so tuples are
       checked by the facade's own tests.
    2. `#[derive(CandidType)]` for structs and enums: `Encode`, `Decode` and
       `intern_type`, with the attributes 0.10 has that are still wanted -- `rename`,
