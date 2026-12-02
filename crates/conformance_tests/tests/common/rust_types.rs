@@ -138,8 +138,9 @@ pub(crate) fn all() -> Vec<RustType> {
     let mut all = vec![
         RustType::holding::<u128>(|v| matches!(v, Value::Nat(n) if u128::try_from(n).is_ok())),
         RustType::holding::<i128>(|v| matches!(v, Value::Int(i) if i128::try_from(i).is_ok())),
-        RustType::of::<usize>(),
-        RustType::of::<isize>(),
+        // All of `nat64` and `int64` on a 64-bit target, but not on wasm32.
+        RustType::holding::<usize>(|v| matches!(v, Value::Nat64(n) if usize::try_from(*n).is_ok())),
+        RustType::holding::<isize>(|v| matches!(v, Value::Int64(i) if isize::try_from(*i).is_ok())),
     ];
     all.extend(of![
         (),

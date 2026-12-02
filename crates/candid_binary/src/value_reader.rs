@@ -301,7 +301,10 @@ impl<'r, 'a> ValueReader<'r, 'a> {
             value: self.value,
             expected,
         };
-        let Some(u) = read(inner)? else {
+        // As every receiver's answer is: an error it made elsewhere rejects this message
+        // too, so dropping it later cannot get the message accepted.
+        let u = read(inner);
+        let Some(u) = self.cursor.returned(u)? else {
             return Ok(None);
         };
         match fit(u) {

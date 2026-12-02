@@ -397,6 +397,20 @@ mod tests {
     }
 
     #[test]
+    fn an_error_from_elsewhere_through_fit_still_rejects() {
+        let (none, bytes) = message(vec![], Slot::NAT, |w| w.nat(&[5]));
+        let foreign = Decoder::new(b"xxxx").unwrap_err();
+        let mut d = Decoder::new(&bytes).unwrap();
+        let got = d.argument_with(none.root(Slot::NAT).unwrap(), |r| {
+            // The error from `fit`, dropped.
+            let _ = r.fit(|_| Err::<Option<u8>, _>(foreign.clone()), Some);
+            Ok(Some(()))
+        });
+        assert_eq!(got, Err(foreign.clone()));
+        assert_eq!(d.finish(), Err(foreign));
+    }
+
+    #[test]
     fn none_is_written_only_at_an_opt() {
         for slot in [Slot::NULL, Slot::RESERVED] {
             let mut e = Encoder::new(Header::new(TypeTable::default(), vec![slot]).unwrap());
