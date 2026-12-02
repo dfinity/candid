@@ -171,6 +171,8 @@ the answer only once the rest of the message is read, as `decodeAt` has it: an e
 the bytes after it, or a limit they run into, comes first. A
 failure an `opt` does not absorb rejects the message too; `Decoder::argument`'s caller
 gets it as `Ok(None)` and the facade turns it into an error naming the argument.
+The first `Err` decides the message, even when a receiver drops it: the decoder returns
+it from every later call, `finish` among them, and hands out no more readers.
 
 **Fast paths are specialisations.** `vec nat8` read into a `&[u8]` or `Vec<u8>`, and
 text read into a `&str`, take the bytes in one step. They are the general path with

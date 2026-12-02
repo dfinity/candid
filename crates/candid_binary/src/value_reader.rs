@@ -158,7 +158,7 @@ impl<'r, 'a> ValueReader<'r, 'a> {
     }
 
     /// The receiver's type, unless the method is for another.
-    fn check(&self, fits: bool, method: &'static str) -> Read<()> {
+    fn check(&mut self, fits: bool, method: &'static str) -> Read<()> {
         if fits {
             Ok(())
         } else {
@@ -175,7 +175,7 @@ impl<'r, 'a> ValueReader<'r, 'a> {
     }
 
     /// A type in the receiver's table, under this one.
-    fn child(&self, slot: Slot) -> Read<Root<'r>> {
+    fn child(&mut self, slot: Slot) -> Read<Root<'r>> {
         match self.expected.table().root(slot) {
             Some(root) => Ok(root),
             // Every reference in a checked table resolves.
@@ -423,7 +423,7 @@ impl<'r, 'a> ValueReader<'r, 'a> {
         Ok(same.then_some(()))
     }
 
-    fn mismatch(&self, method: &'static str) -> DecodeError {
+    fn mismatch(&mut self, method: &'static str) -> DecodeError {
         match self.check(false, method) {
             Err(e) => e,
             Ok(()) => DecodeError::new(self.cursor.position(), Rejection::EndOfInput),
@@ -1514,6 +1514,85 @@ mod tests {
         let second = d.argument_with(nat, |r| Ok(r.nat()?.and_then(|n| n.to_u64())));
         assert_eq!(second, Ok(None));
         assert_eq!(d.finish(), Ok(()));
+    }
+
+    #[test]
+    fn after_an_error_every_call_returns_it() {
+        let mut e =
+            Encoder::new(Header::new(TypeTable::default(), vec![Slot::NAT, Slot::NAT]).unwrap());
+        e.argument().unwrap().nat(&[1]).unwrap();
+        e.argument().unwrap().nat(&[2]).unwrap();
+        let bytes = e.finish().unwrap();
+        let none = TypeTable::default();
+        let nat = none.root(Slot::NAT).unwrap();
+        let number = |r: ValueReader<'_, '_>| Ok(r.nat()?.and_then(|n| n.to_u64()));
+        // The receiver errs without reading its value, so the decoder is in front of it.
+        let mut d = Decoder::new(&bytes).unwrap();
+        let first = d.argument_with(nat, |r| r.text()).unwrap_err();
+        assert!(matches!(
+            first.rejection(),
+            Rejection::ReceiverMismatch { .. }
+        ));
+        assert_eq!(d.argument_with(nat, number), Err(first.clone()));
+        assert_eq!(d.argument_with(nat, number), Err(first.clone()));
+        assert_eq!(d.finish(), Err(first));
+        // An undefined argument is returned once the rest is read, and then again.
+        let bytes = message(vec![], Slot::NAT, |w| w.nat(&[5]));
+        let receiver = table(vec![Composite::Opt(r(0))]);
+        let infinite = receiver.root(r(0)).unwrap();
+        let mut d = Decoder::new(&bytes).unwrap();
+        let first = d
+            .argument_with(infinite, |r| r.opt(|_| Ok(Some(()))))
+            .unwrap_err();
+        assert_eq!(first.rejection(), &Rejection::InfiniteOption);
+        let null = none.root(Slot::NULL).unwrap();
+        assert_eq!(d.argument_with(null, |r| r.null()), Err(first.clone()));
+        assert_eq!(d.finish(), Err(first));
+    }
+
+    #[test]
+    fn an_error_a_receiver_drops_still_rejects_the_message() {
+        // A `nat` cut short, which a receiver reads and then answers `0` regardless.
+        let bytes = b"DIDL\x00\x01\x7d\x80";
+        let none = TypeTable::default();
+        let nat = none.root(Slot::NAT).unwrap();
+        let mut d = Decoder::new(bytes).unwrap();
+        let got = d.argument_with(nat, |r| {
+            let _ = r.nat();
+            Ok(Some(0))
+        });
+        let e = got.unwrap_err();
+        assert_eq!((e.position(), e.rejection()), (7, &Rejection::EndOfInput));
+        assert_eq!(d.finish(), Err(e));
+        // Inside a record, every field after the dropped error gets it again.
+        let pair = vec![Composite::Record(vec![
+            (FieldId::new(0), Slot::NAT),
+            (FieldId::new(1), Slot::NAT),
+        ])];
+        let bytes = message(pair.clone(), r(0), |w| {
+            let mut rec = w.record()?;
+            rec.field(FieldId::new(0))?.nat(&[1])?;
+            rec.field(FieldId::new(1))?.nat(&[2])?;
+            rec.finish()
+        });
+        let receiver = table(pair);
+        let mut errors = Vec::new();
+        let got = read(&bytes, &receiver, r(0), Limits::default(), |r| {
+            r.record(|fields| {
+                if let Err(e) = fields.field(FieldId::new(0), |v| v.text()) {
+                    errors.push(e);
+                }
+                let second = fields.field(FieldId::new(1), |v| v.nat().map(|n| n.map(drop)));
+                errors.push(second.clone().unwrap_err());
+                second
+            })
+        });
+        assert!(matches!(
+            errors[0].rejection(),
+            Rejection::ReceiverMismatch { .. }
+        ));
+        assert_eq!(errors, vec![errors[0].clone(); 2]);
+        assert_eq!(got, Err(errors[0].clone()));
     }
 
     #[test]

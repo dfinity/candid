@@ -36,6 +36,11 @@ use crate::value_reader::{Decode, ValueReader};
 /// reports is an offset in the whole message.
 ///
 /// It spends no more on a message than its [`Limits`] allow.
+///
+/// Its first error decides the message. It returns that error from the call that made
+/// it, and again from every later call, [`Decoder::finish`] among them. That holds even
+/// when a receiver drops an error it was given: an error can leave the decoder in the
+/// middle of a value, and nothing read from there means anything.
 pub struct Decoder<'a> {
     cursor: Cursor<'a>,
     header: Header,
@@ -107,6 +112,9 @@ impl<'a> Decoder<'a> {
         expected: Root<'_>,
         read: impl FnOnce(ValueReader<'_, 'a>) -> Result<Option<T>, DecodeError>,
     ) -> Result<Option<T>, DecodeError> {
+        if let Some(e) = self.cursor.reader.rejected() {
+            return Err(e.clone());
+        }
         if self.failed {
             return Ok(None);
         }
@@ -116,7 +124,13 @@ impl<'a> Decoder<'a> {
         });
         self.cursor.new_receiver();
         let table = self.header.table();
-        let v = read(ValueReader::new(&mut self.cursor, table, value, expected)?)?;
+        let v = read(ValueReader::new(&mut self.cursor, table, value, expected)?);
+        // The first rejection, which the receiver may have dropped or followed with
+        // another.
+        if let Some(e) = self.cursor.reader.rejected() {
+            return Err(e.clone());
+        }
+        let v = v?;
         self.cursor.settle(table)?;
         if v.is_none() {
             self.failed = true;
@@ -125,7 +139,7 @@ impl<'a> Decoder<'a> {
             // An undefined argument is the message's answer, once the rest of the message
             // has been read without an error.
             self.skip_rest()?;
-            return Err(DecodeError::new(at, Rejection::InfiniteOption));
+            return self.cursor.reader.fail(at, Rejection::InfiniteOption);
         }
         Ok(v)
     }
@@ -148,6 +162,9 @@ impl<'a> Decoder<'a> {
     /// The end of the message: skip the arguments not read, which are checked and
     /// counted all the same, then check that no bytes follow the last value.
     pub fn finish(mut self) -> Result<(), DecodeError> {
+        if let Some(e) = self.cursor.reader.rejected() {
+            return Err(e.clone());
+        }
         self.skip_rest()
     }
 }

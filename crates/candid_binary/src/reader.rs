@@ -12,13 +12,20 @@ use crate::leb128::{self, Signed};
 pub(crate) struct Reader<'a> {
     bytes: &'a [u8],
     position: usize,
+    /// The first rejection, which decides the message: once there is one, nothing read
+    /// after it means anything, so it is the answer whatever its reader does with it.
+    rejected: Option<DecodeError>,
 }
 
 pub(crate) type Read<T> = Result<T, DecodeError>;
 
 impl<'a> Reader<'a> {
     pub(crate) fn new(bytes: &'a [u8]) -> Self {
-        Reader { bytes, position: 0 }
+        Reader {
+            bytes,
+            position: 0,
+            rejected: None,
+        }
     }
 
     /// A reader of `bytes` that has read up to `position`, which is at most their length.
@@ -27,6 +34,7 @@ impl<'a> Reader<'a> {
         Reader {
             bytes,
             position: position.min(bytes.len()),
+            rejected: None,
         }
     }
 
@@ -39,9 +47,16 @@ impl<'a> Reader<'a> {
         &self.bytes[self.position..]
     }
 
-    /// A rejection at `position`.
-    pub(crate) fn fail<T>(&self, position: usize, rejection: Rejection) -> Read<T> {
-        Err(DecodeError::new(position, rejection))
+    /// A rejection at `position`. The first is kept, as [`Reader::rejected`].
+    pub(crate) fn fail<T>(&mut self, position: usize, rejection: Rejection) -> Read<T> {
+        let e = DecodeError::new(position, rejection);
+        self.rejected.get_or_insert_with(|| e.clone());
+        Err(e)
+    }
+
+    /// The first rejection, if there has been one.
+    pub(crate) fn rejected(&self) -> Option<&DecodeError> {
+        self.rejected.as_ref()
     }
 
     pub(crate) fn byte(&mut self) -> Read<u8> {
