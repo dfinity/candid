@@ -71,6 +71,7 @@ where each expectation is stated independently of the model and checked against 
 | `handwritten.json` | written by hand | named for what each shows; can catch the model being wrong. The `parse` vectors follow [lean/Spec/TextValues.md](../lean/Spec/TextValues.md), and the `did` vectors [lean/Spec/Did.md](../lean/Spec/Did.md) |
 | `subtype-primitives.json` | generated | every primitive against every primitive |
 | `subtype-small.json` | generated | every pair from a universe of small types, including recursive ones |
+| `equivalent-small.json` | generated | every pair from that universe that are subtypes of each other, each composite laid out in another table, and the recursive types unrolled |
 | `coerce-small.json` | generated | sample values of each type in that universe, coerced at every type in it |
 | `decode-small.json` | generated | each of those samples encoded at its own type, and decoded at it |
 | `test-did.json` | from `test/*.test.did` | each message an assertion there names, bytes or text, at its types |
@@ -97,6 +98,7 @@ the source: [tools/test-did/](tools/test-did/) translates them into Lean with
 {"id":"...","kind":"hash","name":"Ok","expect":17724},
 {"id":"...","kind":"wellformed","type":<type>,"expect":false},
 {"id":"...","kind":"subtype","subtype":<type>,"supertype":<type>,"expect":true},
+{"id":"...","kind":"equivalent","left":<type>,"right":<type>,"expect":false},
 {"id":"...","kind":"coerce","value":<value>,"from":<type>,"to":<type>,"expect":{"value":<value>}},
 {"id":"...","kind":"coerce","value":<value>,"from":<type>,"to":<type>,"expect":"reject"},
 {"id":"...","kind":"decode","bytes":"4449444c...","types":<types>,"expect":{"values":[<value>, ...]}},
@@ -115,13 +117,18 @@ the format, so it changes in place.
 
 - **`id`** is unique across the suite and stable: runners key their known divergences
   on it. Hand-written ids describe the case; generated ids are the question asked,
-  `<t> <:? <t'>`, in Candid syntax.
+  `<t> <:? <t'>` or `<t> ==? <t'>`, in Candid syntax.
 - **`hash`**: `expect` is the field-id hash of `name`.
 - **`wellformed`**: whether the type is well formed -- every reference resolves, no
   label repeats, a `oneway` function has no results, every method is a function.
 - **`subtype`**: whether `subtype <: supertype`. Both types are well formed, and each
   has its own table: `subtype`'s references index `subtype`'s table, and `supertype`'s
   index `supertype`'s. An implementation that takes one environment for both has to merge them.
+- **`equivalent`**: whether `left` and `right` are the same type
+  ([lean/Spec/Types.md](../lean/Spec/Types.md), Section 3.4): the same infinite tree,
+  however their tables are laid out. Not subtyping both ways: `record {}` and
+  `record {a : opt nat}` are each a subtype of the other, and are not equivalent. Both
+  types are well formed, each in its own table, as for `subtype`.
 - **`coerce`**: `value : from ~> v : to`, where `expect` is `{"value": v}`, or
   `"reject"` when no `v` exists and a decoder must fail. Both types are well formed,
   `value` has type `from`, and an expected `v` has type `to`.
@@ -252,7 +259,8 @@ says, since the list excuses an answer, never a broken question.
 [runners/candid-0.10/](runners/candid-0.10/) checks `rust/candid` through its public
 API, using `OptReport::Silence`: the special `opt` rule is part of the relation. It
 skips `wellformed` vectors, since 0.10 has no function that checks a type table on its
-own. It decodes `costly` vectors with quotas, as a canister would -- a decoding quota
+own. It asks an `equivalent` vector with `subtype::equal`, and skips one with a future
+type, which 0.10 can decode but cannot be given. It decodes `costly` vectors with quotas, as a canister would -- a decoding quota
 of 2,000,000 and a skipping quota of 10,000 -- since without them 0.10 would build every
 value, and passes unless it panics. It asks a `coerce` vector by encoding the value at `from` and decoding the bytes at
 `to`, since 0.10 coerces only while decoding, and compares the result with the expected

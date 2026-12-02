@@ -130,6 +130,92 @@ def smallTypes : List Vector :=
   pairs smallPrimitives smallComposites ++ pairs smallComposites smallPrimitives ++
   pairs smallComposites smallComposites
 
+/-! ## Equivalence
+
+Equivalence is only interesting between types that are subtypes of each other, since it
+implies that (`equivalenceViolations` checks it does). So the pairs are those of the
+universe that are, which include each type and itself, and then the same types laid out
+in other tables: after an entry nothing refers to, and the recursive ones unrolled over
+two entries. Every pair of `recursive` and `unrolled` is asked, both ways round, since
+the unrollings are where an implementation that compares entries rather than trees
+goes wrong. -/
+
+/-- `g`, built after an entry nothing refers to, so its references are one further on. -/
+def shifted (g : Generator) : Generator :=
+  ⟨s!"{g.name} after an entry", do
+    let _ ← intern (.record [])
+    g.build⟩
+
+/-- A recursive type over two entries, `A` and `B`, each given both slots. -/
+def knot2 (name : String) (body : Slot → Slot → TableM (Composite × Composite)) : Generator :=
+  ⟨s!"({name})", do
+    let i := (← get).size
+    modify (·.push default |>.push default)
+    let (a, b) ← body (.ref i) (.ref (i + 1))
+    modify (·.set! i a |>.set! (i + 1) b)
+    return .ref i⟩
+
+/-- The types of `recursive`, unrolled over two entries, and one unrolling that is not
+the same as any of them: its second entry's head is an `int`. -/
+def unrolled : List Generator :=
+  let list (head head' : Slot) := fun a b => do
+    let oa ← intern (.opt a)
+    let ob ← intern (.opt b)
+    return (Composite.recordOf [("head", head), ("tail", ob)],
+      Composite.recordOf [("head", head'), ("tail", oa)])
+  [ knot2 "A = opt B; B = opt A" fun a b => pure (.opt b, .opt a)
+  , knot2 "A = vec B; B = vec A" fun a b => pure (.vec b, .vec a)
+  , knot2 "A = record { head : nat; tail : opt B }; B = record { head : nat; tail : opt A }"
+      (list .nat .nat)
+  , knot2 "A = record { head : nat; tail : opt B }; B = record { head : int; tail : opt A }"
+      (list .nat .int)
+  , knot2 "A = variant { leaf : null; node : B }; B = variant { leaf : null; node : A }"
+      fun a b => pure (Composite.variantOf [("leaf", .null), ("node", b)],
+        Composite.variantOf [("leaf", .null), ("node", a)])
+  , knot2 "A = func (B) -> (); B = func (A) -> ()" fun a b => pure (.func [b] [] [], .func [a] [] []) ]
+
+/-- Each pair from `lefts` and `rights` that `keep` keeps, with the model's answer. -/
+def equivalencePairs (lefts rights : List Generator) (keep : Generator → Generator → Bool) :
+    List Vector :=
+  lefts.flatMap fun a => rights.filterMap fun b =>
+    if !keep a b then none else
+    let (l, r) := (a.fixture, b.fixture)
+    match l.check?, r.check? with
+    | some ⟨A, x⟩, some ⟨B, y⟩ => some ⟨s!"{a.name} ==? {b.name}", .equivalent l r (decEquiv A B x y)⟩
+    | _, _ => none
+
+/-- Whether `a` and `b` are subtypes of each other. -/
+def mutualSubtypes (a b : Generator) : Bool :=
+  match a.fixture.check?, b.fixture.check? with
+  | some ⟨A, x⟩, some ⟨B, y⟩ => decSubtype A B x y && decSubtype B A y x
+  | _, _ => false
+
+def equivalenceUniverse : List Generator := smallPrimitives ++ smallComposites
+
+def equivalences : List Vector :=
+  equivalencePairs equivalenceUniverse equivalenceUniverse mutualSubtypes ++
+  -- Only composites: a primitive never looks at its table.
+  equivalencePairs smallComposites (smallComposites.map shifted)
+    (fun a b => a.name ++ " after an entry" == b.name) ++
+  equivalencePairs recursive unrolled (fun _ _ => true) ++
+  equivalencePairs unrolled recursive (fun _ _ => true) ++
+  equivalencePairs unrolled unrolled (fun _ _ => true)
+
+/-- Equivalence implies subtyping both ways, and is symmetric: over every pair of the
+universe and of the recursive types and their unrollings. -/
+def equivalenceViolations : List String :=
+  let all := equivalenceUniverse ++ unrolled
+  all.flatMap fun a => all.filterMap fun b =>
+    match a.fixture.check?, b.fixture.check? with
+    | some ⟨A, x⟩, some ⟨B, y⟩ =>
+      let same := decEquiv A B x y
+      if same && !(decSubtype A B x y && decSubtype B A y x) then
+        some s!"equivalence: {a.name} ==? {b.name} is true, but they are not subtypes both ways"
+      else if same != decEquiv B A y x then
+        some s!"equivalence: {a.name} ==? {b.name} is not symmetric"
+      else none
+    | _, _ => none
+
 /-! ## Coercion
 
 Every sample value of every type in the universe, coerced at every type. The samples
