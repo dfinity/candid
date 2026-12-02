@@ -690,6 +690,11 @@ impl<'a> RecordReader<'_, 'a> {
         id: FieldId,
         read: impl FnOnce(ValueReader<'_, 'a>) -> Outcome<T>,
     ) -> Outcome<T> {
+        // Once the message is rejected, nothing more is read: not even the fields before
+        // this one, from wherever a dropped error left the decoder.
+        if let Some(e) = self.cursor.reader.rejected() {
+            return Err(e.clone());
+        }
         let Some(k) = self.expected[self.next_expected..]
             .iter()
             .position(|&(f, _)| f == id)
@@ -1600,6 +1605,37 @@ mod tests {
         ));
         assert_eq!(errors, vec![errors[0].clone(); 3]);
         assert_eq!(got, Err(errors[0].clone()));
+        // Not even the sender's fields before the one asked for are read: field 1, which
+        // the receiver lacks, is not skipped from the middle of field 0.
+        let three = vec![Composite::Record(vec![
+            (FieldId::new(0), Slot::NAT),
+            (FieldId::new(1), Slot::NAT),
+            (FieldId::new(2), Slot::NAT),
+        ])];
+        let bytes = message(three, r(0), |w| {
+            let mut rec = w.record()?;
+            for (i, n) in [1, 2, 3].into_iter().enumerate() {
+                rec.field(FieldId::new(i as u32))?.nat(&[n])?;
+            }
+            rec.finish()
+        });
+        let receiver = table(vec![Composite::Record(vec![
+            (FieldId::new(0), Slot::NAT),
+            (FieldId::new(2), Slot::NAT),
+        ])]);
+        let got = read(&bytes, &receiver, r(0), Limits::default(), |r| {
+            r.record(|fields| {
+                let first = fields.field(FieldId::new(0), |v| v.text()).unwrap_err();
+                let at = fields.cursor.position();
+                let third = fields.field(FieldId::new(2), |v| v.nat().map(|n| n.map(drop)));
+                assert_eq!((third, fields.cursor.position()), (Err(first), at));
+                Ok(Some(()))
+            })
+        });
+        assert!(matches!(
+            got.unwrap_err().rejection(),
+            Rejection::ReceiverMismatch { .. }
+        ));
     }
 
     #[test]
