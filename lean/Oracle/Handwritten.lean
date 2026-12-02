@@ -29,6 +29,9 @@ def entry (c : Composite) : Fixture := closeOne c
 def expectSub (a b : Fixture) (want : Bool) (id : String) : Vector :=
   ⟨id, .subtype a b want⟩
 
+def expectEquiv (a b : Fixture) (want : Bool) (id : String) : Vector :=
+  ⟨id, .equivalent a b want⟩
+
 def expectHash (input : String) (want : UInt32) : Vector :=
   ⟨s!"hash {repr input} = {want}", .hash input want⟩
 
@@ -325,6 +328,90 @@ def vecOmegaChecks : List Vector :=
   , expectWellFormed vecOmegaOdd true "vec-omega: T.1 is well formed"
   , expectSub vecOmegaEven vecOmegaOdd true "vec-omega <: its own unrolling"
   , expectSub vecOmegaOdd vecOmegaEven true "vec-omega's unrolling <: it" ]
+
+/-! ## Equivalence
+
+Two types are equivalent when they are the same infinite tree (`lean/Spec/Types.md`,
+Section 3.4), however their tables are laid out. On recursive tables the procedure has
+to assume a pair it meets again, and still discharge the obligations left beside it. -/
+
+/-- `type S = record { next : S; extra : a }` unrolled across two entries, with
+`extra : b` in the second. -/
+def twoCycleWith (a b : Slot) : Fixture :=
+  { table := { entries := #[ recordOf [("next", .ref 1), ("extra", a)],
+                             recordOf [("next", .ref 0), ("extra", b)] ] }
+    root := .ref 0 }
+
+/-- `opt nat`, after an entry nothing refers to. -/
+def optNatSecond : Fixture :=
+  { table := { entries := #[ .record [], .opt nat ] }, root := .ref 1 }
+
+/-- `record { a : opt nat; b : opt nat }`, its fields sharing one entry or not. -/
+def twoOptsShared : Fixture := close do
+  let o ← intern (.opt nat)
+  intern (recordOf [("a", o), ("b", o)])
+
+def twoOptsApart : Fixture := close do
+  let a ← intern (.opt nat)
+  let b ← intern (.opt nat)
+  intern (recordOf [("a", a), ("b", b)])
+
+def equivalenceChecks : List Vector :=
+  [ expectEquiv (atom .nat) (atom .nat) true "equivalent: nat and nat"
+  , expectEquiv (atom .nat) (atom .int) false "not equivalent: nat and int"
+  , expectEquiv (atom .reserved) (entry (.opt nat)) false
+      "not equivalent: reserved and opt nat, though each is a subtype of the other"
+  , expectEquiv (atom .nat) (entry (.opt nat)) false
+      "not equivalent: a primitive and a composite"
+  , expectEquiv (entry (.opt nat)) optNatSecond true
+      "equivalent: the same entry at another index"
+  , expectEquiv twoOptsShared twoOptsApart true
+      "equivalent: two fields sharing an entry, and each with its own"
+  , expectEquiv (entry (.record [(1, nat), (0, text)])) (entry (.record [(0, text), (1, nat)]))
+      true "equivalent: a record's fields in another order"
+  , expectEquiv (serviceOf [("a", .func [] [] []), ("b", .func [nat] [] [])])
+      (serviceOf [("b", .func [nat] [] []), ("a", .func [] [] [])]) true
+      "equivalent: a service's methods in another order"
+  , expectEquiv (entry (.record [(0, nat)])) (entry (.variant [(0, nat)])) false
+      "not equivalent: a record and a variant with the same fields"
+  , expectEquiv (entry (.record [(0, nat)])) (entry (.record [(1, nat)])) false
+      "not equivalent: records with as many fields, under other labels"
+  , expectEquiv (close do intern (recordOf [("a", ← intern (.opt nat))]))
+      (close do intern (recordOf [("b", ← intern (.opt nat))])) false
+      "not equivalent: record { a : opt nat } and record { b : opt nat }, subtypes both ways"
+  , expectEquiv (entry (.variant [(0, nat)])) (entry (.variant [(1, nat)])) false
+      "not equivalent: variants with as many alternatives, under other labels"
+  , expectEquiv (serviceOf [("m", .func [] [] [])]) (serviceOf [("n", .func [] [] [])]) false
+      "not equivalent: services with as many methods, under other names"
+  , expectEquiv (entry (.record [])) (close do intern (recordOf [("a", ← intern (.opt nat))]))
+      false "not equivalent: record {} and record { a : opt nat }, subtypes both ways"
+  , expectEquiv (entry (.func [nat] [] [])) (entry (.func [nat] [] [.query])) false
+      "not equivalent: functions that differ only in an annotation"
+  , expectEquiv (entry (.func [nat] [] [])) (entry (.func [] [nat] [])) false
+      "not equivalent: a parameter and a result"
+  , expectEquiv (entry (.future (-25) [1])) (entry (.future (-25) [1])) true
+      "equivalent: future types with the same opcode and bytes"
+  , expectEquiv (entry (.future (-25) [1])) (entry (.future (-25) [2])) false
+      "not equivalent: future types with other bytes"
+  , expectEquiv (entry (.future (-25) [])) (entry (.future (-26) [])) false
+      "not equivalent: future types with other opcodes"
+  , expectEquiv selfLoop selfLoop true "equivalent: a self-loop and itself"
+  , expectEquiv selfLoop twoCycle true
+      "equivalent: a self-loop and the same type over two entries"
+  , expectEquiv twoCycle selfLoop true
+      "equivalent: the same type over two entries and a self-loop"
+  , expectEquiv vecOmegaEven vecOmegaOdd true
+      "equivalent: vec-omega and its unrolling, in one table"
+  , expectEquiv (selfLoopWith nat) (twoCycleWith nat nat) true
+      "equivalent: a recursive record and its unrolling"
+  , expectEquiv (selfLoopWith nat) (selfLoopWith int) false
+      "not equivalent: recursive records whose field beside the cycle differs"
+  , expectEquiv (selfLoopWith nat) (twoCycleWith nat int) false
+      "not equivalent: a recursive record and an unrolling that differs only in its second entry"
+  , expectEquiv (twoCycleWith nat int) (selfLoopWith nat) false
+      "not equivalent: an unrolling that differs only in its second entry and a recursive record"
+  , expectEquiv (selfLoopWith nat) selfLoop false
+      "not equivalent: recursive records, one with a field the other lacks" ]
 
 /-! ## Contravariance: the pair accounting swaps with the tables, and keeps direction
 
@@ -1032,7 +1119,7 @@ def decodeChecks : List Vector :=
 def handwritten : List Vector :=
   hashChecks ++ primitiveChecks ++ optChecks ++ vecChecks ++ recordChecks ++
   variantChecks ++ funcChecks ++ serviceChecks ++ wellFormedChecks ++
-  recursiveChecks ++ vecOmegaChecks ++ contraChecks ++ sharedChecks ++ leakChecks ++
+  recursiveChecks ++ vecOmegaChecks ++ equivalenceChecks ++ contraChecks ++ sharedChecks ++ leakChecks ++
   transitivityChecks ++ coerceChecks ++ decodeChecks
 
 end Oracle

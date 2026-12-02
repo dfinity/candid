@@ -32,6 +32,7 @@ def files : List (String × List Vector) :=
   [ ("handwritten.json", handwritten ++ textChecks ++ didChecks)
   , ("subtype-primitives.json", Generate.primitives)
   , ("subtype-small.json", Generate.smallTypes)
+  , ("equivalent-small.json", Generate.equivalences)
   , ("coerce-small.json", Generate.coercions)
   , ("decode-small.json", Generate.decodes)
   , ("test-did.json", TestDid.vectors) ]
@@ -73,7 +74,8 @@ def selfTest : IO UInt32 := do
     IO.println s!"FAIL  duplicate vector id: {id}"
     problems := problems + 1
   for p in Generate.propertyViolations ++ Generate.wireViolations ++ Generate.encodeRejections ++
-      futureViolations ++ limitViolations ++ equivViolations ++ Generate.decodeAtViolations do
+      futureViolations ++ limitViolations ++ Generate.equivalenceViolations ++
+      Generate.decodeAtViolations do
     IO.println s!"FAIL  {p}"
     problems := problems + 1
   for v in all do

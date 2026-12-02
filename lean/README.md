@@ -551,7 +551,8 @@ Named here so they are obligations rather than oversights.
   would let it resolve.
 - **Encoding vectors.** An encoding vector is a value and a type, and the check is that
   an implementation's bytes decode to an *equivalent* type and the same value.
-  Equivalence is written now ([Candid/Equiv.lean](Candid/Equiv.lean)); the vectors are not.
+  Equivalence is written now ([Candid/Equiv.lean](Candid/Equiv.lean)), with `equivalent`
+  vectors of its own; the encoding vectors are not.
 - **Elaboration's properties as theorems.** That it is deterministic, that its result
   has the type it was elaborated at, and that it terminates are stated in
   [Spec/TextValues.md](Spec/TextValues.md), Section 5.10. Termination holds by

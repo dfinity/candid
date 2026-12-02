@@ -1,6 +1,6 @@
 //! The conformance vectors, asked of the crates in this workspace.
 //!
-//! - `candid_types` answers `hash`, `wellformed` and `subtype`. Every other vector
+//! - `candid_types` answers `hash`, `wellformed`, `equivalent` and `subtype`. Every other vector
 //!   carries types too, and the format promises they are well formed
 //!   (`conformance/README.md`), so each of those tables is checked as well: thousands of
 //!   tables the model accepts, which `RawTypeTable::check` must accept too.
@@ -69,6 +69,7 @@ fn conformance_vectors() {
         "hash",
         "wellformed",
         "subtype",
+        "equivalent",
         "decode (costly)",
         "decode (rejected by the header)",
         "decode (rejected for its values)",
@@ -124,6 +125,17 @@ fn ask(vector: &Value) -> Result<&'static str, String> {
                 format!("subtype is {got}, expected {expect}")
             })?;
             Ok("subtype")
+        }
+        "equivalent" => {
+            let v = obj(vector, &["id", "kind", "left", "right", "expect"]);
+            let expect = v["expect"].as_bool().ok_or("expect")?;
+            let (a, s) = checked_type(&v["left"])?;
+            let (b, t) = checked_type(&v["right"])?;
+            let got = candid_types::is_equivalent(a.root(s).unwrap(), b.root(t).unwrap());
+            agree(got == expect, || {
+                format!("equivalent is {got}, expected {expect}")
+            })?;
+            Ok("equivalent")
         }
         "coerce" => {
             let v = obj(vector, &["id", "kind", "value", "from", "to", "expect"]);

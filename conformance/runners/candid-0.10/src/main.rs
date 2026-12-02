@@ -223,6 +223,9 @@ const FORMAT_VERSION: u64 = 0;
 const SKIP_WELLFORMED: &str =
     "wellformed vectors -- candid 0.10 has no public function that checks a type table on its own";
 
+const SKIP_FUTURE: &str =
+    "equivalent vectors with a future type -- candid 0.10 cannot be given one, only decode one";
+
 type Result<T> = std::result::Result<T, String>;
 
 enum Outcome {
@@ -336,6 +339,19 @@ fn run(v: &Value) -> Result<Outcome> {
             Ok(agreement(got == want, || {
                 format!("got {}, want {}", rel(got), rel(want))
             }))
+        }
+        "equivalent" if has_future(&v["left"]) || has_future(&v["right"]) => {
+            Ok(Outcome::Skip(SKIP_FUTURE))
+        }
+        "equivalent" => {
+            // One environment for both, each table under its own prefix, as for
+            // `subtype`.
+            let mut env = TypeEnv::new();
+            let a = load(&v["left"], &mut env, "A")?;
+            let b = load(&v["right"], &mut env, "B")?;
+            let want = v["expect"].as_bool().ok_or("`expect` is not a boolean")?;
+            let got = equal(&mut Gamma::new(), &env, &a, &b).is_ok();
+            Ok(agreement(got == want, || format!("got {got}, want {want}")))
         }
         "coerce" => coerce(v),
         "decode" if v["expect"] == "costly" => costly(v),
@@ -763,6 +779,13 @@ fn slot(v: &Value, prefix: &str) -> Result<Type> {
     Ok(t.into())
 }
 
+/// Whether a fixture's table has a future type, which 0.10 has no way to be given.
+fn has_future(fixture: &Value) -> bool {
+    fixture["table"]
+        .as_array()
+        .is_some_and(|t| t.iter().any(|e| e.get("future").is_some()))
+}
+
 /// Add a vector's type table to `env`, entry `i` named `{prefix}{i}`, and return its
 /// root.
 ///
@@ -957,6 +980,12 @@ mod tests {
         let sub =
             json!({"id": "t", "kind": "subtype", "subtype": nat, "supertype": int, "expect": true});
         assert!(agrees(sub));
+        let same =
+            json!({"id": "t", "kind": "equivalent", "left": nat, "right": int, "expect": false});
+        assert!(agrees(same));
+        let future = json!({"table": [{"future": [-25, ""]}], "root": 0});
+        let futures = json!({"id": "t", "kind": "equivalent", "left": future, "right": future, "expect": true});
+        assert!(matches!(run(&futures), Ok(Outcome::Skip(SKIP_FUTURE))));
         let ok = coerce(
             json!({"nat": "5"}),
             nat.clone(),

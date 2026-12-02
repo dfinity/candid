@@ -4,7 +4,8 @@
 ([Cargo.toml](Cargo.toml)):
 
 - `candid_types`: the type language of [lean/Candid/Types.lean](../lean/Candid/Types.lean)
-  and [Hash.lean](../lean/Candid/Hash.lean), and the subtyping of
+  and [Hash.lean](../lean/Candid/Hash.lean), the equivalence of
+  [Equiv.lean](../lean/Candid/Equiv.lean), and the subtyping of
   [Subtype.lean](../lean/Candid/Subtype.lean);
 - `candid_binary`: messages, from [Wire.lean](../lean/Candid/Wire.lean) and
   [DecodeAt.lean](../lean/Candid/DecodeAt.lean): written, and read at the receiver's
@@ -13,7 +14,7 @@
   `candid_binary` writes and reads;
 - `conformance_tests`: not a library, but the one test that reads
   [conformance/vectors/](../conformance/vectors/) and asks each crate what it can answer:
-  the `hash`, `wellformed` and `subtype` vectors, every table the other vectors promise
+  the `hash`, `wellformed`, `equivalent` and `subtype` vectors, every table the other vectors promise
   is well formed, every `decode` vector's message read at its types, every `coerce`
   vector written at `from` and read at `to` -- alone and in context -- and every value in
   a vector written at its type, giving back the vector's bytes where nothing was coerced.
@@ -416,7 +417,7 @@ counterpart" into a checkable property rather than an aspiration.
 
 Shared names are for *things*. Functions follow Rust's conventions where Lean's would
 read oddly: `lookup?` is `lookup`, `size` is `len`, `hashFieldName` is
-`hash_field_name`, `decSubtype` is `is_subtype`, `decode` starts as `Decoder::new`,
+`hash_field_name`, `decSubtype` is `is_subtype`, `decEquiv` is `is_equivalent`, `decode` starts as `Decoder::new`,
 and `check` returns a `Result` naming the malformed entry where Lean's returns an
 `Option`. One difference is in the data: a checked `TypeTable` keeps each entry's
 fields, methods and annotations in order, where Lean's keeps them in any order.
