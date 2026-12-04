@@ -388,6 +388,42 @@ fn a_newtype_named_in_a_key_but_not_its_type() {
     assert_type::<W>(vec![], Slot::NAT);
 }
 
+/// `nat`, through `G`, whose key names `Holder`, which holds this type: built inside
+/// this type's build, `Holder` refers to it before it is known to be a primitive.
+#[derive(CandidType)]
+struct Primitive(G<Holder>);
+
+/// `record { held : nat }`.
+#[derive(CandidType)]
+struct Holder {
+    held: Primitive,
+}
+
+#[test]
+fn a_newtype_that_is_a_primitive_held_by_a_type_built_in_its_key() {
+    let holder = vec![record(&[("held", Slot::NAT)])];
+    assert_type::<Primitive>(vec![], Slot::NAT);
+    assert_type::<Holder>(holder.clone(), r(0));
+    // In one builder, from either end.
+    for primitive_first in [true, false] {
+        let mut types = TypeBuilder::new();
+        let (p, h) = if primitive_first {
+            let p = types.add::<Primitive>();
+            (p, types.add::<Holder>())
+        } else {
+            let h = types.add::<Holder>();
+            (types.add::<Primitive>(), h)
+        };
+        assert_eq!(p, Slot::NAT);
+        let table = types.finish().unwrap();
+        let want = RawTypeTable::from(holder.clone()).check().unwrap();
+        assert!(
+            is_equivalent(table.root(h).unwrap(), want.root(r(0)).unwrap()),
+            "{table:?}"
+        );
+    }
+}
+
 /// `Back<T>` is `Ahead`, whatever `T` is, through an adapter.
 #[derive(CandidType)]
 struct Back<T>(#[candid(with = "as_ahead")] core::marker::PhantomData<T>);

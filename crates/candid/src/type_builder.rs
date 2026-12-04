@@ -42,7 +42,10 @@ pub struct TypeBuilder {
     named: HashMap<TypeKey, Named>,
     /// Each alias's reserved entry, and the entry it is a copy of: copied in
     /// [`TypeBuilder::finish`], once every entry is complete.
-    copies: Vec<(usize, usize)>,
+    copies: HashMap<usize, usize>,
+    /// Each alias's reserved entry that turned out to stand for a primitive. A reference
+    /// to it is made the primitive in [`TypeBuilder::finish`], and the entry left unused.
+    primitives: HashMap<usize, Slot>,
 }
 
 /// A [`TypeKey`]'s state in a builder.
@@ -110,6 +113,11 @@ impl TypeBuilder {
     /// copied when the table is finished: the entry `build` gives may be one still being
     /// built, by a type this one is a part of.
     ///
+    /// A part can also refer back through a generic argument of a key, as `G<Holder>`'s
+    /// does in `struct W(G<Holder>)` with `struct Holder { w: W }`, and the type can
+    /// then be a primitive, which no entry is. References to the reserved entry are made
+    /// that primitive when the table is finished, and the entry is left unused.
+    ///
     /// # Panics
     ///
     /// If the type is only itself, as `struct Loop(Box<Loop>)` is. It has no values, and
@@ -130,32 +138,63 @@ impl TypeBuilder {
         // A part referred back: the reserved entry is the built one's copy, made once the
         // built one is complete, which it need not be yet: an alias reached from inside
         // the build of a type it is, through a generic argument of a key, gives that
-        // type's placeholder. A key can refer back without the type doing so: then the
-        // alias may be a primitive, and the reserved entry is left unused, as no type
-        // refers to it.
-        let r = match built {
+        // type's placeholder. Through a key, too, a type built along the way can refer to
+        // an alias that is a primitive, which no entry can be: the references to the
+        // reserved entry are made the primitive.
+        let Slot::Ref(own) = slot else {
+            unreachable!("a reserved slot is an entry's");
+        };
+        match built {
             Slot::Primitive(_) => {
+                self.primitives.insert(own.index(), built);
                 self.named.insert(key, Named::Slot(built));
-                return built;
+                built
             }
             Slot::Ref(_) if built == slot => {
                 panic!("a type that is only itself has no Candid type")
             }
-            Slot::Ref(r) => r,
+            Slot::Ref(r) => {
+                self.copies.insert(own.index(), r.index());
+                self.named.insert(key, Named::Slot(slot));
+                slot
+            }
+        }
+    }
+
+    /// What `slot` stands for: the primitive at the end of its copies, if they end at
+    /// one, and else `slot`.
+    fn resolve(&self, slot: Slot) -> Slot {
+        let Slot::Ref(r) = slot else {
+            return slot;
         };
-        let Slot::Ref(own) = slot else {
-            unreachable!("a reserved slot is an entry's");
-        };
-        self.copies.push((own.index(), r.index()));
-        self.named.insert(key, Named::Slot(slot));
-        slot
+        let mut at = r.index();
+        // Aliases that are only one another, as `A(Box<B>)` and `B(Box<A>)` are, would
+        // copy one another for ever.
+        for _ in 0..=self.copies.len() {
+            if let Some(&p) = self.primitives.get(&at) {
+                return p;
+            }
+            match self.copies.get(&at) {
+                Some(&of) => at = of,
+                None => return slot,
+            }
+        }
+        panic!("a type that is only itself has no Candid type")
+    }
+
+    /// The entry at the end of `index`'s copies.
+    fn original(&self, mut index: usize) -> usize {
+        while let Some(&of) = self.copies.get(&index) {
+            index = of;
+        }
+        index
     }
 
     /// The slot of `key`, if it has one already. An alias being built gets an entry
     /// reserved for it here, for a part that refers back to it.
     fn find(&mut self, key: &TypeKey) -> Option<Slot> {
         match *self.named.get(key)? {
-            Named::Slot(slot) => Some(slot),
+            Named::Slot(slot) => Some(self.resolve(slot)),
             Named::Alias(Some(slot)) => Some(slot),
             Named::Alias(None) => {
                 let slot = self.reserve();
@@ -190,27 +229,42 @@ impl TypeBuilder {
     /// [`CandidType`] can make a malformed one -- a record with a field twice, say -- and
     /// that is the error.
     pub fn finish(mut self) -> Result<TypeTable, MalformedTable> {
-        // An alias's copy may be of another alias's reserved entry, which is a copy too,
-        // made before or after this one: follow the copies to an entry that is not one.
-        let copied: HashMap<usize, usize> = self.copies.iter().copied().collect();
-        for &(own, mut of) in &self.copies {
-            let mut steps = 0;
-            while let Some(&next) = copied.get(&of) {
-                // Aliases that are only one another, as `A(Box<B>)` and `B(Box<A>)` are.
-                steps += 1;
-                assert!(
-                    steps <= copied.len(),
-                    "a type that is only itself has no Candid type"
-                );
-                of = next;
+        // References to an alias that is a primitive are made the primitive. Then each
+        // alias's reserved entry is made a copy of the entry at the end of its copies:
+        // one alias's copy may be of another's, made before or after it.
+        for k in 0..self.entries.len() {
+            let mut c = core::mem::replace(&mut self.entries[k], Composite::Record(Vec::new()));
+            for_each_slot(&mut c, |t| *t = self.resolve(*t));
+            self.entries[k] = c;
+        }
+        let copies: Vec<usize> = self.copies.keys().copied().collect();
+        for own in copies {
+            if matches!(self.resolve(Slot::Ref(TypeRef::new(own))), Slot::Ref(_)) {
+                self.entries[own] = self.entries[self.original(own)].clone();
             }
-            self.entries[own] = self.entries[of].clone();
         }
         RawTypeTable::from_entries(self.entries).check()
     }
 
     fn next_slot(&self) -> Slot {
         Slot::Ref(TypeRef::new(self.entries.len()))
+    }
+}
+
+/// `f`, on each slot `c` holds.
+fn for_each_slot(c: &mut Composite, mut f: impl FnMut(&mut Slot)) {
+    match c {
+        Composite::Opt(t) | Composite::Vec(t) => f(t),
+        Composite::Record(fields) | Composite::Variant(fields) => {
+            fields.iter_mut().for_each(|(_, t)| f(t));
+        }
+        Composite::Func {
+            parameters,
+            results,
+            ..
+        } => parameters.iter_mut().chain(results).for_each(f),
+        Composite::Service(methods) => methods.iter_mut().for_each(|(_, t)| f(t)),
+        Composite::Future { .. } => {}
     }
 }
 
