@@ -473,7 +473,11 @@ impl<'r, 'a> ValueReader<'r, 'a> {
         Ok(same.then_some(()))
     }
 
-    fn mismatch(&mut self, method: &'static str) -> DecodeError {
+    /// The rejection for a receiver that cannot read a value of this type: one that
+    /// calls a method for another type, or a derived enum handed an alternative its own
+    /// type does not have. It is [`Rejection::ReceiverMismatch`], with `method` for what
+    /// the receiver would have read, and a bug in the receiver, not in the message.
+    pub fn mismatch(mut self, method: &'static str) -> DecodeError {
         match self.check(false, method) {
             Err(e) => e,
             Ok(()) => DecodeError::new(self.cursor.position(), Rejection::EndOfInput),

@@ -82,6 +82,14 @@ impl RustType {
     }
 }
 
+/// `bytes` read at `receiver`, every argument as a `Value`, as [`RustType::agrees`] reads
+/// the arguments it does not read as its type: the answer it is held to.
+#[allow(dead_code, reason = "used by one of the two test binaries")]
+pub(crate) fn read_as_values(bytes: &[u8], receiver: &Header, limits: Limits) -> Answer {
+    // No argument has an index past the last.
+    read_as::<()>(bytes, receiver, usize::MAX, limits)
+}
+
 /// `bytes` read at `receiver`, argument `index` as an `R` and the others as `Value`s.
 fn read_as<R: CandidType + for<'a> Decode<'a>>(
     bytes: &[u8],
@@ -176,5 +184,89 @@ pub(crate) fn all() -> Vec<RustType> {
         Vec<Option<Nat>>,
         Box<Nat>,
     ]);
+    all.extend(derived::all());
     all
+}
+
+/// Derived types, of the record and variant types the vectors use: so a derived `Decode`
+/// is a receiver held to `Value`'s answer, as Rust's own types are.
+mod derived {
+    use candid::{CandidType, Int, Nat};
+
+    use super::RustType;
+
+    macro_rules! record {
+        ($name:ident { $($field:ident : $t:ty),* }) => {
+            #[derive(CandidType)]
+            pub(crate) struct $name { $($field: $t),* }
+        };
+    }
+
+    record!(Empty {});
+    record!(ANull { a: () });
+    record!(ABool { a: bool });
+    record!(ANat { a: Nat });
+    record!(AInt { a: Int });
+    record!(AText { a: String });
+    record!(BNat { b: Nat });
+    record!(ANatBText { a: Nat, b: String });
+    record!(AOptNat { a: Option<Nat> });
+    record!(ANatBOptNat { a: Nat, b: Option<Nat> });
+    record!(NatList { head: Nat, tail: Option<Box<NatList>> });
+    record!(IntList { head: Int, tail: Option<Box<IntList>> });
+
+    macro_rules! variant {
+        ($name:ident { $($alternative:ident $(($t:ty))?),* }) => {
+            #[derive(CandidType)]
+            #[allow(non_camel_case_types)]
+            pub(crate) enum $name { $($alternative $(($t))?),* }
+        };
+    }
+
+    variant!(Never {});
+    variant!(VNull { a });
+    variant!(VBool { a(bool) });
+    variant!(VNat { a(Nat) });
+    variant!(VInt { a(Int) });
+    variant!(VText { a(String) });
+    variant!(VBNat { b(Nat) });
+    variant!(VNatText { a(Nat), b(String) });
+
+    /// `variant { leaf; node : <itself> }`, with a rename.
+    #[derive(CandidType)]
+    pub(crate) enum Chain {
+        #[candid(rename = "leaf")]
+        Leaf,
+        #[candid(rename = "node")]
+        Node(Box<Chain>),
+    }
+
+    pub(super) fn all() -> Vec<RustType> {
+        macro_rules! of {
+            ($($t:ty),* $(,)?) => { vec![$(RustType::of::<$t>()),*] };
+        }
+        of![
+            Empty,
+            ANull,
+            ABool,
+            ANat,
+            AInt,
+            AText,
+            BNat,
+            ANatBText,
+            AOptNat,
+            ANatBOptNat,
+            NatList,
+            IntList,
+            Never,
+            VNull,
+            VBool,
+            VNat,
+            VInt,
+            VText,
+            VBNat,
+            VNatText,
+            Chain,
+        ]
+    }
 }

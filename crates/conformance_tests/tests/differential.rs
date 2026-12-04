@@ -35,8 +35,11 @@ use candid_value::Record;
 use serde_json::Value;
 
 mod common;
+#[path = "common/rust_types.rs"]
+mod rust_types;
 
 use common::*;
+use rust_types::RustType;
 
 /// An answer, as the corpus writes it.
 #[derive(Debug, PartialEq)]
@@ -62,8 +65,9 @@ fn differential() {
         .spawn(move || {
             let mut failures = Vec::new();
             let mut declined = 0;
+            let rust = rust_types::all();
             for (i, case) in cases.iter().enumerate() {
-                match check(i, case) {
+                match check(i, case, &rust) {
                     Ok(Verdict::Agrees) => {}
                     Ok(Verdict::Declined) => declined += 1,
                     Err(why) => failures.push(format!("case {i}: {why}")),
@@ -96,7 +100,7 @@ enum Verdict {
     Declined,
 }
 
-fn check(i: usize, case: &Value) -> Result<Verdict, String> {
+fn check(i: usize, case: &Value, rust: &[RustType]) -> Result<Verdict, String> {
     let c = obj(case, &["message", "receiver", "limit", "answer"]);
     let bytes = hex(c["message"].as_str().ok_or("message")?)?;
     let receiver = read_header(&c["receiver"])?;
@@ -136,6 +140,19 @@ fn check(i: usize, case: &Value) -> Result<Verdict, String> {
             c["receiver"]
         )
     })?;
+    // Read again with each argument that has a Rust type's type read as that type, which
+    // must get `Value`'s answer: so a derived type is a receiver held to the model.
+    // `Value`'s answer is read only for a case some Rust type reads, which few are.
+    let mut answer = None;
+    for (index, &t) in receiver.types().iter().enumerate() {
+        let t = receiver.table().root(t).expect("a header's types resolve");
+        for r in rust.iter().filter(|r| r.is(t)) {
+            let answer =
+                answer.get_or_insert_with(|| rust_types::read_as_values(&bytes, &receiver, limits));
+            r.agrees(&bytes, &receiver, index, limits, answer)
+                .map_err(|why| format!("{} at {}: {why}", to_hex(&bytes), c["receiver"]))?;
+        }
+    }
     // Read again, as a receiver that reads in its own way: what it may change of the
     // answer follows from the one above.
     for variation in 0..VARIATIONS {
@@ -413,5 +430,5 @@ fn an_opcode_limit_may_come_before_a_malformed_table() {
         "limit": 10000,
         "answer": { "rejection": "malformedTable", "position": 5 },
     });
-    assert!(matches!(check(0, &case), Ok(Verdict::Declined)));
+    assert!(matches!(check(0, &case, &[]), Ok(Verdict::Declined)));
 }

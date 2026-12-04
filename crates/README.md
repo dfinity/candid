@@ -404,6 +404,27 @@ not yet proved.
       A derived `Decode` calls the reader's methods for its type and nothing more, so it
       is a receiver like `Value`: checked by reading each differential case as a
       derived type wherever the case's receiver has one, against `Value`'s answer.
+
+      As built: a new crate, `candid_derive`, which the facade re-exports, with the
+      items its code names. Attributes are read from `#[candid(...)]` only -- `rename`,
+      `with` and `crate` -- and `#[serde(...)]` is not read, so a rename moves when code
+      migrates. A field's id is `candid_types::hash_field_name`'s, computed by the
+      macro, which sorts the fields and rejects two with one id. The shapes are 0.10's:
+      a struct with one unnamed field is that field's type, a unit struct and a unit
+      variant are `null`, and a variant with one unnamed field is that field's type.
+      A newtype has no entry of its own unless it refers to itself, as
+      `struct Tree(Vec<Tree>)` does: `TypeBuilder::alias` reserves one only then. A
+      derived type's key is its path, name and the line and column of its definition,
+      so two types of one name in two functions of one module have two -- unless one
+      `macro_rules!` invocation writes both, or a generic type's Candid type depends on
+      more than its arguments' Candid types, as `TypeKey`'s docs say. A derived
+      enum read at a type with an alternative it lacks -- a type that is not its own --
+      rejects the message as `ReceiverMismatch`, through the now public
+      `ValueReader::mismatch`. Checked: types against hand-written ones in the facade's
+      tests, and twenty-one derived types, of the record and variant types the vectors
+      use, read wherever a `decode` or `coerce` vector's argument has their type,
+      against `Value`'s answer. The differential cases are read as Rust types too, but
+      their receivers' field ids are 0 to 5, so few have a derived type's type.
    3. The calls: encoding and decoding an argument list, with the options in a config
       struct, not the function's name (CLAUDE.md, anti-pattern 4); `DecodeOwned`; an
       error that names the argument a failure is in. Benchmarked against 0.10 with
