@@ -339,6 +339,20 @@ fn a_lifetime_of_the_message_lifetime_name() {
     );
 }
 
+/// The derive's lifetime name, bound by a `for<...>` in a where clause.
+#[derive(CandidType, Debug, PartialEq)]
+struct Bound<T>
+where
+    for<'__message> &'__message T: core::fmt::Debug,
+{
+    value: T,
+}
+
+#[test]
+fn a_bound_lifetime_of_the_message_lifetime_name() {
+    round_trip(Bound { value: 5u8 });
+}
+
 /// `G<T>` is `nat` whatever `T` is, through an adapter.
 #[derive(CandidType)]
 struct G<T>(#[candid(with = "as_nat")] core::marker::PhantomData<T>);

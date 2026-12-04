@@ -208,7 +208,7 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
         }
     }
     let name = &input.ident;
-    let message = message_lifetime(&input.generics);
+    let message = message_lifetime(input);
     let type_params: Vec<&Ident> = input.generics.type_params().map(|p| &p.ident).collect();
     let name_text = name.unraw().to_string();
     let arguments = type_params
@@ -314,13 +314,36 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
 }
 
 /// The message's lifetime in `Decode`'s impl: `'__message`, or a longer name if the type
-/// has a lifetime of that one.
-fn message_lifetime(generics: &Generics) -> Lifetime {
-    let mut name = String::from("'__message");
-    while generics.lifetimes().any(|l| l.lifetime.ident == name[1..]) {
+/// names a lifetime of that one anywhere -- as a parameter, or bound by a `for<...>` in a
+/// bound or a field's type -- where the impl's would collide with it.
+fn message_lifetime(input: &DeriveInput) -> Lifetime {
+    let mut taken = HashSet::new();
+    lifetimes_in(quote!(#input), &mut taken);
+    let mut name = String::from("__message");
+    while taken.contains(&name) {
         name.push('_');
     }
-    Lifetime::new(&name, proc_macro2::Span::call_site())
+    Lifetime::new(&format!("'{name}"), proc_macro2::Span::call_site())
+}
+
+/// The names of the lifetimes in `tokens`, added to `taken`.
+fn lifetimes_in(tokens: Tokens, taken: &mut HashSet<String>) {
+    use proc_macro2::TokenTree;
+    let mut after_quote = false;
+    for tree in tokens {
+        match tree {
+            TokenTree::Punct(p) => {
+                after_quote = p.as_char() == '\'';
+                continue;
+            }
+            TokenTree::Ident(i) if after_quote => {
+                taken.insert(i.to_string());
+            }
+            TokenTree::Group(g) => lifetimes_in(g.stream(), taken),
+            _ => {}
+        }
+        after_quote = false;
+    }
 }
 
 /// `generics`, with `bound(T)` added for each type parameter `T`.
