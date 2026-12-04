@@ -17,7 +17,8 @@ use crate::CandidType;
 ///   the one asked for, if there is one, so two `vec nat8` fields share an entry.
 /// - **Named types.** [`TypeBuilder::named`] gives each [`TypeKey`] one entry. That is
 ///   how a recursive type is built: its entry is reserved before its parts are, so a part
-///   that refers back to it finds it.
+///   that refers back to it finds it. [`TypeBuilder::alias`] does the same for a type that
+///   is another's, as a newtype is, and reserves an entry only if a part refers back.
 ///
 /// ```
 /// # use candid::{CandidType, TypeBuilder};
@@ -36,8 +37,20 @@ pub struct TypeBuilder {
     entries: Vec<Composite>,
     /// Each complete entry's slot, so that an equal one is shared rather than added.
     shared: HashMap<Composite, Slot>,
-    /// Each named type's slot, from the moment its entry is reserved.
-    named: HashMap<TypeKey, Slot>,
+    /// Each named type's slot, from the moment its entry is reserved, and each alias's
+    /// while it is built.
+    named: HashMap<TypeKey, Named>,
+}
+
+/// A [`TypeKey`]'s state in a builder.
+#[derive(Debug, Clone, Copy)]
+enum Named {
+    /// The type's slot: an entry reserved for it, or the slot of the type it is an alias
+    /// of, once built.
+    Slot(Slot),
+    /// An alias being built, with the entry reserved for it if a part of it has referred
+    /// back to it.
+    Alias(Option<Slot>),
 }
 
 impl TypeBuilder {
@@ -75,19 +88,92 @@ impl TypeBuilder {
         key: TypeKey,
         build: impl FnOnce(&mut TypeBuilder) -> Composite,
     ) -> Slot {
-        if let Some(&slot) = self.named.get(&key) {
+        if let Some(slot) = self.find(&key) {
             return slot;
         }
-        let slot = self.next_slot();
-        let index = self.entries.len();
-        self.entries.push(Composite::Record(Vec::new()));
-        self.named.insert(key, slot);
+        let slot = self.reserve();
+        self.named.insert(key, Named::Slot(slot));
         let c = build(self);
+        self.complete(slot, c);
+        slot
+    }
+
+    /// The slot of the type named `key`, which is the type `build` gives the slot of: a
+    /// newtype's, which is its field's type.
+    ///
+    /// No entry is added for it unless a part of the type refers back to it, as
+    /// `struct Tree(Vec<Tree>)`'s does. Then that part gets an entry reserved for the
+    /// type, which becomes a copy of the entry `build` gives: `vec Tree`, here.
+    ///
+    /// # Panics
+    ///
+    /// If the type is only itself, as `struct Loop(Box<Loop>)` is. It has no values, and
+    /// no Candid type.
+    pub fn alias(&mut self, key: TypeKey, build: impl FnOnce(&mut TypeBuilder) -> Slot) -> Slot {
+        if let Some(slot) = self.find(&key) {
+            return slot;
+        }
+        self.named.insert(key.clone(), Named::Alias(None));
+        let built = build(self);
+        let Some(&Named::Alias(reserved)) = self.named.get(&key) else {
+            unreachable!("an alias stays one until it is built");
+        };
+        let Some(slot) = reserved else {
+            self.named.insert(key, Named::Slot(built));
+            return built;
+        };
+        // A part referred back: the reserved entry is the built one's copy. That entry is
+        // complete: only a type whose build is under way has a placeholder, and the alias
+        // referred back to itself only from inside its own build. A key can refer back
+        // too, through a generic argument, and not the type: then the alias may be a
+        // primitive, and the reserved entry is left unused, as no type refers to it.
+        let r = match built {
+            Slot::Primitive(_) => {
+                self.named.insert(key, Named::Slot(built));
+                return built;
+            }
+            Slot::Ref(_) if built == slot => {
+                panic!("a type that is only itself has no Candid type")
+            }
+            Slot::Ref(r) => r,
+        };
+        let c = self.entries[r.index()].clone();
+        self.complete(slot, c);
+        self.named.insert(key, Named::Slot(slot));
+        slot
+    }
+
+    /// The slot of `key`, if it has one already. An alias being built gets an entry
+    /// reserved for it here, for a part that refers back to it.
+    fn find(&mut self, key: &TypeKey) -> Option<Slot> {
+        match *self.named.get(key)? {
+            Named::Slot(slot) => Some(slot),
+            Named::Alias(Some(slot)) => Some(slot),
+            Named::Alias(None) => {
+                let slot = self.reserve();
+                self.named.insert(key.clone(), Named::Alias(Some(slot)));
+                Some(slot)
+            }
+        }
+    }
+
+    /// A new entry, `record {}` until [`TypeBuilder::complete`] makes it. It is not shared
+    /// until then.
+    fn reserve(&mut self) -> Slot {
+        let slot = self.next_slot();
+        self.entries.push(Composite::Record(Vec::new()));
+        slot
+    }
+
+    /// The reserved entry at `slot`, made `c`.
+    fn complete(&mut self, slot: Slot, c: Composite) {
+        let Slot::Ref(r) = slot else {
+            unreachable!("a reserved slot is an entry's");
+        };
         // Shared from now on, as an entry `intern` added would be. An equal entry added
         // before this one stays, and so both do.
         self.shared.entry(c.clone()).or_insert(slot);
-        self.entries[index] = c;
-        slot
+        self.entries[r.index()] = c;
     }
 
     /// The table, checked.
@@ -107,17 +193,25 @@ impl TypeBuilder {
 /// What names a Rust type in a [`TypeBuilder`]: its path, and the types of its generic
 /// arguments.
 ///
-/// The path is the type's, as `concat!(module_path!(), "::", "Name")` writes it. The
-/// arguments are the slots of the type's generic type arguments, interned in the same
-/// builder first: so `Node<u8>` and `Node<u16>` are two types, and `Node<A>` and
-/// `Node<B>` are one when `A` and `B` have one slot -- one Rust type, or two whose
-/// entries the builder shares. Two Rust types of one Candid type may still have two slots,
-/// and then `Node` has two entries, which are the same type.
+/// The path is the type's, as `concat!(module_path!(), "::", "Name")` writes it; the
+/// derive adds the line and column of the type's definition. The arguments are the slots
+/// of the type's generic type arguments, interned in the same builder first: so
+/// `Node<u8>` and `Node<u16>` are two types, and `Node<A>` and `Node<B>` are one when `A`
+/// and `B` have one slot -- one Rust type, or two whose entries the builder shares. Two
+/// Rust types of one Candid type may still have two slots, and then `Node` has two
+/// entries, which are the same type.
 ///
 /// **A key must name one type.** Two Rust types with one key share an entry, whatever
-/// their Candid types: the same type from two versions of one crate, or two types of one
-/// name declared in two functions of one module, which `module_path!()` does not tell
-/// apart. Give each a path of its own.
+/// their Candid types. The derive's keys can meet in three ways:
+///
+/// - the same type from two versions of one crate;
+/// - two types of one name in two functions of one module, both written by one
+///   `macro_rules!` invocation, which gives them one line and column;
+/// - a generic type whose Candid type depends on more than its arguments' Candid types,
+///   as `struct S<T: Trait> { a: T::Output }` does: `S<A>` and `S<B>` are one key when
+///   `A` and `B` have one slot, whatever their `Output`s.
+///
+/// A hand-written [`CandidType`] avoids these by giving each type a path of its own.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct TypeKey {
     path: &'static str,

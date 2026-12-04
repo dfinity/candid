@@ -10,6 +10,7 @@ publish.workspace = true
 
 [dependencies]
 candid_binary = { workspace = true, features = ["ic_principal"] }
+candid_derive.workspace = true
 candid_types.workspace = true
 candid_value.workspace = true
 ic_principal.workspace = true
