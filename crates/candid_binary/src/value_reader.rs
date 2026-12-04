@@ -41,6 +41,13 @@ pub trait Decode<'a>: Sized {
     /// *failure*, which an enclosing `opt` turns into `null`; `Err` if the message is
     /// rejected.
     fn try_decode(reader: ValueReader<'_, 'a>) -> Result<Option<Self>, DecodeError>;
+
+    /// Read a `vec` of this type: what `Vec<T>` does. One element at a time, unless a
+    /// type has a faster way: `u8` takes them as a blob, in one step
+    /// ([`ValueReader::blob`]), which is the same answer.
+    fn try_decode_vec(reader: ValueReader<'_, 'a>) -> Result<Option<Vec<Self>>, DecodeError> {
+        reader.vec(Self::try_decode)
+    }
 }
 
 /// A `nat`, as the message has it: read it out at the size the receiver wants.
@@ -266,6 +273,49 @@ impl<'r, 'a> ValueReader<'r, 'a> {
             Some(Scalar::Bool(b)) => Some(b),
             _ => None,
         })
+    }
+
+    /// The value read by `read`, made a `T` by `fit`: for a receiver whose representation
+    /// holds only some of its type's values, as `u128` holds only some `nat`s.
+    ///
+    /// `None` from `fit` rejects the message ([`Rejection::OutOfRange`]), at the value's
+    /// first byte. It is not a failure, which an enclosing `opt` would make `null`: the
+    /// value is of the receiver's type, and the receiver cannot hold it.
+    ///
+    /// ```
+    /// # use candid_binary::ValueReader;
+    /// # fn read(reader: ValueReader<'_, '_>) -> Result<Option<u128>, candid_binary::DecodeError> {
+    /// reader.fit(|r| r.nat(), |n| n.to_u128())
+    /// # }
+    /// ```
+    pub fn fit<U, T>(
+        self,
+        read: impl FnOnce(ValueReader<'_, 'a>) -> Outcome<U>,
+        fit: impl FnOnce(U) -> Option<T>,
+    ) -> Outcome<T> {
+        let at = self.cursor.position();
+        let expected = self.expected;
+        let inner = ValueReader {
+            cursor: &mut *self.cursor,
+            sender: self.sender,
+            value: self.value,
+            expected,
+        };
+        // As every receiver's answer is: an error it made elsewhere rejects this message
+        // too, so dropping it later cannot get the message accepted.
+        let u = read(inner);
+        let Some(u) = self.cursor.returned(u)? else {
+            return Ok(None);
+        };
+        match fit(u) {
+            Some(t) => Ok(Some(t)),
+            None => self.cursor.reader.fail(
+                at,
+                Rejection::OutOfRange {
+                    expected: expected.slot(),
+                },
+            ),
+        }
     }
 
     /// At `nat`.

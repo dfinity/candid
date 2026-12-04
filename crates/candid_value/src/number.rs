@@ -7,6 +7,8 @@
 //! `num-bigint-04` feature.
 
 use core::fmt;
+
+use candid_binary::{Decode, DecodeError, Encode, EncodeError, ValueReader, ValueWriter};
 use core::ops::{
     Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Rem, RemAssign, Sub, SubAssign,
 };
@@ -72,6 +74,31 @@ impl Int {
     /// Whether it is below 0.
     pub fn is_negative(&self) -> bool {
         self.0.sign() == Sign::Minus
+    }
+}
+
+impl Encode for Nat {
+    fn encode(&self, writer: ValueWriter<'_>) -> Result<(), EncodeError> {
+        writer.nat(&self.to_le_bytes())
+    }
+}
+
+impl Decode<'_> for Nat {
+    fn try_decode(reader: ValueReader<'_, '_>) -> Result<Option<Nat>, DecodeError> {
+        Ok(reader.nat()?.map(|n| Nat::from_le_bytes(&n.to_le_bytes())))
+    }
+}
+
+impl Encode for Int {
+    fn encode(&self, writer: ValueWriter<'_>) -> Result<(), EncodeError> {
+        writer.int(&self.to_le_bytes())
+    }
+}
+
+/// Read at `int`, so a `nat` the sender wrote comes out too.
+impl Decode<'_> for Int {
+    fn try_decode(reader: ValueReader<'_, '_>) -> Result<Option<Int>, DecodeError> {
+        Ok(reader.int()?.map(|i| Int::from_le_bytes(&i.to_le_bytes())))
     }
 }
 

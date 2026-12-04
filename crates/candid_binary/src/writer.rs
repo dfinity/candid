@@ -32,6 +32,20 @@ const MAX_PRINCIPAL_LENGTH: usize = 29;
 pub trait Encode {
     /// Write this value.
     fn encode(&self, writer: ValueWriter<'_>) -> Result<(), EncodeError>;
+
+    /// Write `values` as a `vec` of this type: what `[T]` and `Vec<T>` do. One element at
+    /// a time, unless a type has a faster way: `u8` writes them as a blob, in one step
+    /// ([`ValueWriter::blob`]), which writes the same bytes.
+    fn encode_slice(values: &[Self], writer: ValueWriter<'_>) -> Result<(), EncodeError>
+    where
+        Self: Sized,
+    {
+        let mut elements = writer.vec(values.len())?;
+        for v in values {
+            v.encode(elements.element()?)?;
+        }
+        elements.finish()
+    }
 }
 
 impl<T: Encode + ?Sized> Encode for &T {

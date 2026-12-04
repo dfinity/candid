@@ -10,6 +10,8 @@ publish.workspace = true
 
 [dependencies]
 candid_types.workspace = true
+# `Encode` and `Decode` for `Principal`. Off by default: it is not `no_std`.
+ic_principal = { workspace = true, optional = true }
 
 [lints]
 workspace = true

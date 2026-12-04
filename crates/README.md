@@ -1,6 +1,6 @@
 # `crates/` — redesigned Rust implementation
 
-**Status: `candid_types`, `candid_binary` and `candid_value` started.** In a workspace of their own
+**Status: `candid_types`, `candid_binary`, `candid_value` and the `candid` facade started.** In a workspace of their own
 ([Cargo.toml](Cargo.toml)):
 
 - `candid_types`: the type language of [lean/Candid/Types.lean](../lean/Candid/Types.lean)
@@ -12,6 +12,8 @@
   types, which is coercion;
 - `candid_value`: the dynamic value of [Value.lean](../lean/Candid/Value.lean), which
   `candid_binary` writes and reads;
+- `candid`: the facade. So far `CandidType` and the `TypeBuilder` it adds types to, for
+  Rust's own types;
 - `conformance_tests`: not a library, but the one test that reads
   [conformance/vectors/](../conformance/vectors/) and asks each crate what it can answer:
   the `hash`, `wellformed`, `equivalent` and `subtype` vectors, every table the other vectors promise
@@ -375,6 +377,26 @@ not yet proved.
       equivalent to the type written by hand (`lean/Spec/Types.md`, Section 5, the same
       infinite tree), and every vector whose value has a Rust type decodes into it and
       encodes back.
+
+      As built: `intern_type` takes a `TypeBuilder`, not a `RawTypeTable`. The builder
+      shares equal entries, and gives each `TypeKey` one entry, reserved before its parts
+      are built, which is how a recursive type refers to itself. A key is a path and the
+      slots of the type's generic arguments, interned first: no `TypeId`, so a type with
+      lifetimes needs no `'static` stand-in. `Encode` and `Decode` for Rust's own types are
+      in `candid_binary`, which owns the traits, `Principal`'s behind its `ic_principal`
+      feature, since that crate is not `no_std`. `Nat` and `Int` are in `candid_value`.
+      `u128` and `i128` are `nat` and `int`, and `usize` and `isize` are `nat64` and `int64`
+      on every target, as in 0.10. Each holds only some of its type's values -- `usize`
+      on wasm32 -- and reads the others through `ValueReader::fit`, which rejects the
+      message (`Rejection::OutOfRange`): the value is of the receiver's type, so it is not
+      a failure, which an enclosing `opt` would make `null`, and not the message's fault,
+      like `ReceiverMismatch`. The hand-written vectors have numbers just past 128 bits
+      for it. Wherever a
+      `decode` or `coerce` vector's argument has the type of one of some thirty Rust types,
+      `conformance_tests` reads it again as that type, and requires `Value`'s answer,
+      rejections and their bytes included, or `OutOfRange` where the type cannot hold the
+      value `Value` reads. No vector's type is a tuple's, so tuples are
+      checked by the facade's own tests.
    2. `#[derive(CandidType)]` for structs and enums: `Encode`, `Decode` and
       `intern_type`, with the attributes 0.10 has that are still wanted -- `rename`,
       and `#[candid(with = "...")]` for a foreign type
@@ -464,9 +486,9 @@ value; nothing goes back over bytes already read.
 
 ```rust
 pub trait CandidType: Encode {
-    /// Add this type's entries to `table`, and return the slot that names it --
-    /// as `RawTypeTable::intern` does for one entry. 0.10's `ty()`.
-    fn intern_type(table: &mut RawTypeTable) -> Slot;
+    /// Add this type's entries to `types`, if they are not there yet, and return the
+    /// slot that names it. 0.10's `ty()`.
+    fn intern_type(types: &mut TypeBuilder) -> Slot;
 }
 
 pub trait Decode<'a>: Sized {
@@ -515,10 +537,11 @@ easy to miss:
   ([rust/candid_derive/src/derive.rs:389](../rust/candid_derive/src/derive.rs#L389)),
   with `CandidType for serde_bytes::ByteBuf` behind a feature that `default`
   enables ([impls.rs:173](../rust/candid/src/types/impls.rs#L173)). v1 owes users a
-  native spelling, which is `#[candid(blob)]` on a `Vec<u8>` field — sugar over the
-  general adapter mechanism below, so blob costs no separate machinery. What must
-  not happen is `Vec<u8>` silently becoming a `vec nat8` of individually encoded
-  elements.
+  native spelling, and it is `Vec<u8>` itself, and `&[u8]`: they are read and written as
+  a blob, in one step. `Encode::encode_slice` and `Decode::try_decode_vec` are how --
+  provided methods, element by element unless a type overrides them, as `u8` does,
+  the way `Hash::hash_slice` works in `std`. So no attribute and no newtype, and
+  `Vec<u8>` cannot silently become a `vec nat8` of individually encoded elements.
 - **Foreign-format impls for leaf types are a separate question from the data
   model, and the answer is "optional feature, off by default."** `Nat`, `Int` and
   `Reserved` implement `Serialize`/`Deserialize` today and are tested through JSON,
@@ -572,8 +595,7 @@ The escape hatch instead mirrors `#[serde(with)]` — a module supplying
 ```rust
 #[derive(CandidType)]
 struct Job {
-    #[candid(blob)]                          // built-in adapter
-    payload: Vec<u8>,
+    payload: Vec<u8>,                        // a blob, read and written in one step
     #[candid(with = "my_adapters::uuid_as_text")]
     id: uuid::Uuid,                          // foreign type, local adapter
 }

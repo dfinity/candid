@@ -1,0 +1,18 @@
+[package]
+name = "candid"
+version = "1.0.0-dev"
+description = "Candid: types, values and messages, for Rust types"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+candid_binary = { workspace = true, features = ["ic_principal"] }
+candid_types.workspace = true
+candid_value.workspace = true
+ic_principal.workspace = true
+
+[lints]
+workspace = true
