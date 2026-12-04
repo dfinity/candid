@@ -147,9 +147,10 @@ impl Decode<'_> for u8 {
     }
 }
 
-/// A `vec nat8`, borrowed from the message.
-impl<'a> Decode<'a> for &'a [u8] {
-    fn try_decode(reader: ValueReader<'_, 'a>) -> Outcome<&'a [u8]> {
+/// A `vec nat8`, borrowed from the message: for any `'b` the message outlives, as a
+/// receiver that borrows for `'b` needs.
+impl<'de: 'b, 'b> Decode<'de> for &'b [u8] {
+    fn try_decode(reader: ValueReader<'_, 'de>) -> Outcome<&'b [u8]> {
         reader.blob()
     }
 }
@@ -172,9 +173,9 @@ impl Decode<'_> for String {
     }
 }
 
-/// `text`, borrowed from the message.
-impl<'a> Decode<'a> for &'a str {
-    fn try_decode(reader: ValueReader<'_, 'a>) -> Outcome<&'a str> {
+/// `text`, borrowed from the message: for any `'b` the message outlives.
+impl<'de: 'b, 'b> Decode<'de> for &'b str {
+    fn try_decode(reader: ValueReader<'_, 'de>) -> Outcome<&'b str> {
         reader.text()
     }
 }
@@ -408,6 +409,46 @@ mod tests {
         });
         assert_eq!(got, Err(foreign.clone()));
         assert_eq!(d.finish(), Err(foreign));
+    }
+
+    /// A receiver that borrows for `'b` from a message that lives for `'de`, as a derived
+    /// one will: its fields are read through `Decode<'de>` with only `'de: 'b` known.
+    struct View<'b> {
+        names: Vec<&'b str>,
+        bytes: &'b [u8],
+    }
+
+    impl<'de: 'b, 'b> Decode<'de> for View<'b> {
+        fn try_decode(reader: ValueReader<'_, 'de>) -> Outcome<View<'b>> {
+            reader.record(|fields| {
+                let Some(names) = fields.field(FieldId::new(0), Vec::<&'b str>::try_decode)? else {
+                    return Ok(None);
+                };
+                let Some(bytes) = fields.field(FieldId::new(1), <&'b [u8]>::try_decode)? else {
+                    return Ok(None);
+                };
+                Ok(Some(View { names, bytes }))
+            })
+        }
+    }
+
+    #[test]
+    fn borrowed_for_less_than_the_message() {
+        let r = |i| Slot::Ref(candid_types::TypeRef::new(i));
+        let entries = vec![
+            Composite::Vec(Slot::TEXT),
+            Composite::Vec(Slot::NAT8),
+            Composite::Record(vec![(FieldId::new(0), r(0)), (FieldId::new(1), r(1))]),
+        ];
+        let value = (vec![String::from("x"), String::from("yz")], vec![1u8, 2]);
+        let (table, bytes) = message(entries, r(2), |w| value.encode(w));
+        let mut d = Decoder::new(&bytes).unwrap();
+        let view = d
+            .argument::<View<'_>>(table.root(r(2)).unwrap())
+            .unwrap()
+            .unwrap();
+        d.finish().unwrap();
+        assert_eq!((view.names, view.bytes), (vec!["x", "yz"], &[1u8, 2][..]));
     }
 
     #[test]
