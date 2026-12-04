@@ -40,6 +40,9 @@ pub struct TypeBuilder {
     /// Each named type's slot, from the moment its entry is reserved, and each alias's
     /// while it is built.
     named: HashMap<TypeKey, Named>,
+    /// Each alias's reserved entry, and the entry it is a copy of: copied in
+    /// [`TypeBuilder::finish`], once every entry is complete.
+    copies: Vec<(usize, usize)>,
 }
 
 /// A [`TypeKey`]'s state in a builder.
@@ -103,7 +106,9 @@ impl TypeBuilder {
     ///
     /// No entry is added for it unless a part of the type refers back to it, as
     /// `struct Tree(Vec<Tree>)`'s does. Then that part gets an entry reserved for the
-    /// type, which becomes a copy of the entry `build` gives: `vec Tree`, here.
+    /// type, which becomes a copy of the entry `build` gives: `vec Tree`, here. It is
+    /// copied when the table is finished: the entry `build` gives may be one still being
+    /// built, by a type this one is a part of.
     ///
     /// # Panics
     ///
@@ -122,11 +127,12 @@ impl TypeBuilder {
             self.named.insert(key, Named::Slot(built));
             return built;
         };
-        // A part referred back: the reserved entry is the built one's copy. That entry is
-        // complete: only a type whose build is under way has a placeholder, and the alias
-        // referred back to itself only from inside its own build. A key can refer back
-        // too, through a generic argument, and not the type: then the alias may be a
-        // primitive, and the reserved entry is left unused, as no type refers to it.
+        // A part referred back: the reserved entry is the built one's copy, made once the
+        // built one is complete, which it need not be yet: an alias reached from inside
+        // the build of a type it is, through a generic argument of a key, gives that
+        // type's placeholder. A key can refer back without the type doing so: then the
+        // alias may be a primitive, and the reserved entry is left unused, as no type
+        // refers to it.
         let r = match built {
             Slot::Primitive(_) => {
                 self.named.insert(key, Named::Slot(built));
@@ -137,8 +143,10 @@ impl TypeBuilder {
             }
             Slot::Ref(r) => r,
         };
-        let c = self.entries[r.index()].clone();
-        self.complete(slot, c);
+        let Slot::Ref(own) = slot else {
+            unreachable!("a reserved slot is an entry's");
+        };
+        self.copies.push((own.index(), r.index()));
         self.named.insert(key, Named::Slot(slot));
         slot
     }
@@ -181,7 +189,23 @@ impl TypeBuilder {
     /// The types of this crate always make a well-formed one. A hand-written
     /// [`CandidType`] can make a malformed one -- a record with a field twice, say -- and
     /// that is the error.
-    pub fn finish(self) -> Result<TypeTable, MalformedTable> {
+    pub fn finish(mut self) -> Result<TypeTable, MalformedTable> {
+        // An alias's copy may be of another alias's reserved entry, which is a copy too,
+        // made before or after this one: follow the copies to an entry that is not one.
+        let copied: HashMap<usize, usize> = self.copies.iter().copied().collect();
+        for &(own, mut of) in &self.copies {
+            let mut steps = 0;
+            while let Some(&next) = copied.get(&of) {
+                // Aliases that are only one another, as `A(Box<B>)` and `B(Box<A>)` are.
+                steps += 1;
+                assert!(
+                    steps <= copied.len(),
+                    "a type that is only itself has no Candid type"
+                );
+                of = next;
+            }
+            self.entries[own] = self.entries[of].clone();
+        }
         RawTypeTable::from_entries(self.entries).check()
     }
 

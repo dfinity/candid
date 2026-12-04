@@ -324,6 +324,21 @@ fn a_derived_type_with_two_lifetimes() {
     );
 }
 
+/// A lifetime of the name the derive would give the message's.
+#[derive(CandidType, Debug, PartialEq)]
+struct Clash<'__message> {
+    text: &'__message str,
+}
+
+#[test]
+fn a_lifetime_of_the_message_lifetime_name() {
+    let bytes = message(&Clash { text: "a" });
+    assert_eq!(
+        read::<Clash<'_>>(&bytes).unwrap(),
+        Some(Clash { text: "a" })
+    );
+}
+
 /// `G<T>` is `nat` whatever `T` is, through an adapter.
 #[derive(CandidType)]
 struct G<T>(#[candid(with = "as_nat")] core::marker::PhantomData<T>);
@@ -357,6 +372,47 @@ struct W(G<W>);
 #[test]
 fn a_newtype_named_in_a_key_but_not_its_type() {
     assert_type::<W>(vec![], Slot::NAT);
+}
+
+/// `Back<T>` is `Ahead`, whatever `T` is, through an adapter.
+#[derive(CandidType)]
+struct Back<T>(#[candid(with = "as_ahead")] core::marker::PhantomData<T>);
+
+mod as_ahead {
+    use super::*;
+    use core::marker::PhantomData;
+
+    pub(super) fn intern_type(types: &mut TypeBuilder) -> Slot {
+        types.add::<Ahead>()
+    }
+
+    pub(super) fn encode<T>(_: &PhantomData<T>, _: ValueWriter<'_>) -> Result<(), EncodeError> {
+        unimplemented!("only the type is asked for")
+    }
+
+    pub(super) fn try_decode<T>(
+        _: ValueReader<'_, '_>,
+    ) -> Result<Option<PhantomData<T>>, DecodeError> {
+        unimplemented!("only the type is asked for")
+    }
+}
+
+/// `record { inner : opt Ahead }`.
+#[derive(CandidType)]
+struct Ahead {
+    inner: Option<Behind>,
+}
+
+/// `Ahead`, through `Back`, whose key names `Behind`: reached from inside `Ahead`'s
+/// build, it is a copy of an entry not complete yet.
+#[derive(CandidType)]
+struct Behind(Back<Behind>);
+
+#[test]
+fn a_newtype_of_a_type_still_being_built() {
+    let entries = vec![record(&[("inner", r(1))]), Composite::Opt(r(0))];
+    assert_type::<Ahead>(entries.clone(), r(0));
+    assert_type::<Behind>(entries, r(0));
 }
 
 /// A foreign type: a duration, as its seconds in a `nat64`.

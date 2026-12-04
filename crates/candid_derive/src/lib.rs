@@ -208,6 +208,7 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
         }
     }
     let name = &input.ident;
+    let message = message_lifetime(&input.generics);
     let type_params: Vec<&Ident> = input.generics.type_params().map(|p| &p.ident).collect();
     let name_text = name.unraw().to_string();
     let arguments = type_params
@@ -230,7 +231,7 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
             (
                 intern_struct(&crate_path, &shape, &key),
                 encode_shape(&crate_path, &shape, Access::OfSelf),
-                decode_shape(&crate_path, &shape, &path),
+                decode_shape(&crate_path, &shape, &path, &message),
             )
         }
         Data::Enum(e) => {
@@ -249,7 +250,7 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
             (
                 intern_enum(&crate_path, &alternatives, &key),
                 encode_enum(&crate_path, &alternatives),
-                decode_enum(&crate_path, &alternatives),
+                decode_enum(&crate_path, &alternatives, &message),
             )
         }
         Data::Union(u) => {
@@ -268,7 +269,6 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
     let (candid_type_impl, _, candid_type_where) = candid_type.split_for_impl();
     let encode_generics = bounded(&input.generics, |t| parse_quote!(#t: #crate_path::Encode));
     let (encode_impl, _, encode_where) = encode_generics.split_for_impl();
-    let message: Lifetime = parse_quote!('__message);
     let mut decode_generics = bounded(
         &input.generics,
         |t| parse_quote!(#t: #crate_path::Decode<#message>),
@@ -311,6 +311,16 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
             }
         }
     })
+}
+
+/// The message's lifetime in `Decode`'s impl: `'__message`, or a longer name if the type
+/// has a lifetime of that one.
+fn message_lifetime(generics: &Generics) -> Lifetime {
+    let mut name = String::from("'__message");
+    while generics.lifetimes().any(|l| l.lifetime.ident == name[1..]) {
+        name.push('_');
+    }
+    Lifetime::new(&name, proc_macro2::Span::call_site())
 }
 
 /// `generics`, with `bound(T)` added for each type parameter `T`.
@@ -480,27 +490,27 @@ fn encode_enum(crate_path: &Path, alternatives: &[Alternative]) -> Tokens {
 }
 
 /// The function that reads a field's value.
-fn decode_field(crate_path: &Path, f: &Field) -> Tokens {
+fn decode_field(crate_path: &Path, f: &Field, message: &Lifetime) -> Tokens {
     match &f.with {
         Some(with) => quote!(#with::try_decode),
         None => {
             let ty = &f.rust_type;
-            quote!(<#ty as #crate_path::Decode<'__message>>::try_decode)
+            quote!(<#ty as #crate_path::Decode<#message>>::try_decode)
         }
     }
 }
 
 /// A value of shape `shape`, made by `path`, read by `reader`.
-fn decode_shape(crate_path: &Path, shape: &Shape, path: &Tokens) -> Tokens {
+fn decode_shape(crate_path: &Path, shape: &Shape, path: &Tokens, message: &Lifetime) -> Tokens {
     let value = construct(path, shape);
     match shape {
         Shape::Unit => quote! {
             ::core::result::Result::Ok(
-                <() as #crate_path::Decode<'__message>>::try_decode(reader)?.map(|()| #value)
+                <() as #crate_path::Decode<#message>>::try_decode(reader)?.map(|()| #value)
             )
         },
         Shape::Newtype(f) => {
-            let read = decode_field(crate_path, f);
+            let read = decode_field(crate_path, f, message);
             let b = &f.binding;
             quote! {
                 ::core::result::Result::Ok(#read(reader)?.map(|#b| #value))
@@ -510,7 +520,7 @@ fn decode_shape(crate_path: &Path, shape: &Shape, path: &Tokens) -> Tokens {
             let each = fields.iter().map(|f| {
                 let id = f.id;
                 let b = &f.binding;
-                let read = decode_field(crate_path, f);
+                let read = decode_field(crate_path, f, message);
                 quote! {
                     let ::core::option::Option::Some(#b) =
                         record.field(#crate_path::FieldId::new(#id), #read)?
@@ -529,11 +539,11 @@ fn decode_shape(crate_path: &Path, shape: &Shape, path: &Tokens) -> Tokens {
     }
 }
 
-fn decode_enum(crate_path: &Path, alternatives: &[Alternative]) -> Tokens {
+fn decode_enum(crate_path: &Path, alternatives: &[Alternative], message: &Lifetime) -> Tokens {
     let arms = alternatives.iter().map(|a| {
         let id = a.id;
         let ident = &a.ident;
-        let body = decode_shape(crate_path, &a.shape, &quote!(Self::#ident));
+        let body = decode_shape(crate_path, &a.shape, &quote!(Self::#ident), message);
         quote!(#id => { #body })
     });
     quote! {
