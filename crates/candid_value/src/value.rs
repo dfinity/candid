@@ -50,12 +50,21 @@ pub enum Value {
     Record(Record),
     /// A `variant`: the alternative's id, and its value.
     Variant(FieldId, Box<Value>),
-    Principal(Principal),
+    /// A `principal`. A principal is boxed, here and in the references, as it is 30
+    /// bytes: unboxed, it would make every `Value` that size, and a receiver holds a
+    /// `Value` at every level it reads, on a canister's 1 MiB stack.
+    Principal(Box<Principal>),
     /// A `service` reference: the service's principal.
-    Service(Principal),
+    Service(Box<Principal>),
     /// A `func` reference: its service's principal, and the method's name.
-    Func(Principal, String),
+    Func(Box<Principal>, String),
 }
+
+// No more than two `String`s: a pointer and a `String`, and the tag -- 40 bytes on a
+// 64-bit target and 24 on wasm32, where an `f64` aligns it. A receiver holds a `Value`
+// at every level it reads, on a canister's 1 MiB stack, so this bounds how deep a value
+// can be read (`Limits::depth`).
+const _: () = assert!(core::mem::size_of::<Value>() <= 2 * core::mem::size_of::<String>());
 
 impl PartialEq for Value {
     fn eq(&self, other: &Value) -> bool {
@@ -182,40 +191,18 @@ impl Encode for Value {
 /// type. At `vec nat8` it is always a [`Value::Blob`].
 impl<'a> Decode<'a> for Value {
     fn try_decode(reader: ValueReader<'_, 'a>) -> Result<Option<Value>, DecodeError> {
-        let expected = reader.expected();
-        let principal = |id: &[u8]| Principal::from_slice(id);
-        Ok(match (expected.slot(), expected.composite()) {
-            (Slot::Primitive(p), _) => match p {
-                Primitive::Null => reader.null()?.map(|()| Value::Null),
-                Primitive::Reserved => reader.reserved()?.map(|()| Value::Null),
-                Primitive::Empty => reader.empty()?.map(|never| match never {}),
-                Primitive::Bool => reader.bool()?.map(Value::Bool),
-                Primitive::Nat => Nat::try_decode(reader)?.map(Value::Nat),
-                Primitive::Int => Int::try_decode(reader)?.map(Value::Int),
-                Primitive::Nat8 => reader.nat8()?.map(Value::Nat8),
-                Primitive::Nat16 => reader.nat16()?.map(Value::Nat16),
-                Primitive::Nat32 => reader.nat32()?.map(Value::Nat32),
-                Primitive::Nat64 => reader.nat64()?.map(Value::Nat64),
-                Primitive::Int8 => reader.int8()?.map(Value::Int8),
-                Primitive::Int16 => reader.int16()?.map(Value::Int16),
-                Primitive::Int32 => reader.int32()?.map(Value::Int32),
-                Primitive::Int64 => reader.int64()?.map(Value::Int64),
-                Primitive::Float32 => reader.float32()?.map(|f| Value::Float32(f.into())),
-                Primitive::Float64 => reader.float64()?.map(|f| Value::Float64(f.into())),
-                Primitive::Text => reader.text()?.map(|s| Value::Text(s.into())),
-                Primitive::Principal => reader
-                    .principal()?
-                    .map(|id| Value::Principal(principal(id))),
-            },
-            (_, Some(Composite::Opt(_))) => reader.opt(Value::try_decode)?.map(|v| match v {
+        // Only the composite types recurse, so only they are read here: the others are
+        // read in a function of their own, whose locals are not on the stack while the
+        // parts of a value are read, each a level deeper.
+        Ok(match reader.expected().composite() {
+            Some(Composite::Opt(_)) => reader.opt(Value::try_decode)?.map(|v| match v {
                 Some(v) => Value::Opt(Box::new(v)),
                 None => Value::Null,
             }),
-            (_, Some(Composite::Vec(Slot::NAT8))) => {
-                reader.blob()?.map(|b| Value::Blob(b.to_vec()))
+            Some(Composite::Vec(t)) if *t != Slot::NAT8 => {
+                reader.vec(Value::try_decode)?.map(Value::Vec)
             }
-            (_, Some(Composite::Vec(_))) => reader.vec(Value::try_decode)?.map(Value::Vec),
-            (_, Some(Composite::Record(fields))) => reader.record(|r| {
+            Some(Composite::Record(fields)) => reader.record(|r| {
                 // Grown as fields are read, each counted first: the receiver's type may
                 // have more fields than the message is allowed to hand it.
                 let mut values = Vec::new();
@@ -228,20 +215,63 @@ impl<'a> Decode<'a> for Value {
                 // The receiver's fields are in ascending id, so this is a record already.
                 Ok(Some(Value::Record(Record { fields: values })))
             })?,
-            (_, Some(Composite::Variant(_))) => reader.variant(|id, r| {
+            Some(Composite::Variant(_)) => reader.variant(|id, r| {
                 Ok(Value::try_decode(r)?.map(|v| Value::Variant(id, Box::new(v))))
             })?,
-            (_, Some(Composite::Func { .. })) => reader
-                .func()?
-                .map(|(id, method)| Value::Func(principal(id), method.into())),
-            (_, Some(Composite::Service(_))) => {
-                reader.service()?.map(|id| Value::Service(principal(id)))
-            }
-            (_, Some(Composite::Future { .. })) => reader.future()?.map(|()| Value::Null),
-            // A reference into the receiver's table resolves.
-            (Slot::Ref(_), None) => reader.null()?.map(|()| Value::Null),
+            _ => return leaf(reader),
         })
     }
+}
+
+/// A value whose type has no parts to read: a primitive, a blob or a reference.
+#[inline(never)]
+fn leaf(reader: ValueReader<'_, '_>) -> Result<Option<Value>, DecodeError> {
+    let expected = reader.expected();
+    let principal = |id: &[u8]| Box::new(Principal::from_slice(id));
+    Ok(match (expected.slot(), expected.composite()) {
+        (Slot::Primitive(p), _) => match p {
+            Primitive::Null => reader.null()?.map(|()| Value::Null),
+            Primitive::Reserved => reader.reserved()?.map(|()| Value::Null),
+            Primitive::Empty => reader.empty()?.map(|never| match never {}),
+            Primitive::Bool => reader.bool()?.map(Value::Bool),
+            Primitive::Nat => Nat::try_decode(reader)?.map(Value::Nat),
+            Primitive::Int => Int::try_decode(reader)?.map(Value::Int),
+            Primitive::Nat8 => reader.nat8()?.map(Value::Nat8),
+            Primitive::Nat16 => reader.nat16()?.map(Value::Nat16),
+            Primitive::Nat32 => reader.nat32()?.map(Value::Nat32),
+            Primitive::Nat64 => reader.nat64()?.map(Value::Nat64),
+            Primitive::Int8 => reader.int8()?.map(Value::Int8),
+            Primitive::Int16 => reader.int16()?.map(Value::Int16),
+            Primitive::Int32 => reader.int32()?.map(Value::Int32),
+            Primitive::Int64 => reader.int64()?.map(Value::Int64),
+            Primitive::Float32 => reader.float32()?.map(|f| Value::Float32(f.into())),
+            Primitive::Float64 => reader.float64()?.map(|f| Value::Float64(f.into())),
+            Primitive::Text => reader.text()?.map(|s| Value::Text(s.into())),
+            Primitive::Principal => reader
+                .principal()?
+                .map(|id| Value::Principal(principal(id))),
+        },
+        (_, Some(Composite::Vec(Slot::NAT8))) => reader.blob()?.map(|b| Value::Blob(b.to_vec())),
+        (_, Some(Composite::Func { .. })) => reader
+            .func()?
+            .map(|(id, method)| Value::Func(principal(id), method.into())),
+        (_, Some(Composite::Service(_))) => {
+            reader.service()?.map(|id| Value::Service(principal(id)))
+        }
+        (_, Some(Composite::Future { .. })) => reader.future()?.map(|()| Value::Null),
+        // The types with parts are `Value::try_decode`'s to read.
+        (
+            _,
+            Some(
+                Composite::Opt(_)
+                | Composite::Vec(_)
+                | Composite::Record(_)
+                | Composite::Variant(_),
+            ),
+        ) => return Err(reader.mismatch("a type without parts")),
+        // A reference into the receiver's table resolves.
+        (Slot::Ref(_), None) => reader.null()?.map(|()| Value::Null),
+    })
 }
 
 /// A `record` value: its fields in strictly ascending order of id, which is the order the

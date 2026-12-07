@@ -280,13 +280,19 @@ All are resource limits (Binary.md, Section 9), with defaults generous for any r
 message. Only `values` is the model's; the others Lean does not have, and the
 differential test turns them off. What they bound, as measured:
 
-- **A receiver nests on the call stack.** Reading at the receiver's types recurses: for
-  `candid_value` on wasm32, about 450 bytes of stack a level, whatever the shape. A Rust
-  canister's stack is 1 MiB by default, so the default `depth` of 1024 takes under half
-  of it and leaves the rest to the canister; with no limit, a value about 2,300 deep
-  traps. 0.10 has no limit on Wasm, and traps at 2,500 to 3,000 levels, reading or
-  skipping. A message nested deeper than 1024 and shallower than that is the one 0.10
-  decodes and the rewrite rejects.
+- **A receiver nests on the call stack.** Reading at the receiver's types recurses. On
+  wasm32, a derived type takes about 176 bytes of stack a level, and `candid_value`
+  from 300 to 410, the most for records in records. A Rust canister's stack is 1 MiB by
+  default, so the default `depth` of 1024 takes under half of it at worst, and leaves
+  the rest to the canister. With no limit, records about 2,400 deep, read as `Value`s,
+  trap, and so does a derived list about 2,700 long, an `opt` and a record an element.
+  0.10 has no limit on Wasm: its derived list traps between 2,000 and 3,000 long, and
+  its `IDLValue` list between 1,000 and 1,500. What keeps the frames small: a
+  `DecodeError` is one pointer, so the `Result` each level returns is small, and a
+  `Value` boxes its principals: inline, a principal would make every `Value` more than
+  30 bytes. A
+  message nested deeper than 1024 and shallower than those is one 0.10 decodes and the
+  rewrite rejects, unless the receiver raises the limit.
 - **Skipping keeps a stack on the heap.** Skipping is a loop over a stack of what is
   left to read: an entry for each level still open, 48 bytes on a 64-bit target. With
   only `values` to bound it, a message of 11 KB -- records whose values take no bytes,
@@ -457,10 +463,8 @@ not yet proved.
       and references 99% fewer; 1,000 small messages take 16 times fewer to write and 4
       times fewer to read, with kept types. Writing records and variants takes 25% to 3
       times more, and a `vec` of fixed-size numbers 4 to 30 times more, written or read:
-      those are what to make faster next. A derived receiver nests on
-      the stack as `Value` does: a list 2,048 long, 4,096 levels deep, overflows a
-      canister's 1 MiB stack, so the suite's two lists are 400 long; 1,023 levels, under
-      the default `Limits::depth`, run.
+      those are what to make faster next. The suite's two lists of 2,048, 4,096 levels
+      deep, raise `Limits::depth` to be read ([Limits](#limits)).
 
    `candid_method` and `export_service` are not in this step. They need another way to
    gather a service's methods than state shared between macro expansions

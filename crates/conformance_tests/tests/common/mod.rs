@@ -97,14 +97,14 @@ pub(crate) fn read_value(v: &Value) -> Result<candid_value::Value, String> {
             };
             V::Variant(field_id(id)?, Box::new(read_value(value)?))
         }
-        "principal" => V::Principal(principal(v)?),
-        "service" => V::Service(principal(v)?),
+        "principal" => V::Principal(Box::new(principal(v)?)),
+        "service" => V::Service(Box::new(principal(v)?)),
         "func" => {
             let [service, method] = v.as_array().ok_or("func")?.as_slice() else {
                 return Err("func is not a pair".into());
             };
             V::Func(
-                principal(service)?,
+                Box::new(principal(service)?),
                 method.as_str().ok_or("method")?.to_string(),
             )
         }
