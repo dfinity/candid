@@ -304,6 +304,7 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
         }
 
         impl #decode_impl #crate_path::Decode<#message> for #name #type_generics #decode_where {
+            #[allow(unused_mut)]
             fn try_decode(
                 reader: #crate_path::ValueReader<'_, #message>,
             ) -> ::core::result::Result<::core::option::Option<Self>, #crate_path::DecodeError> {
@@ -544,8 +545,11 @@ fn decode_shape(crate_path: &Path, shape: &Shape, path: &Tokens, message: &Lifet
                 let id = f.id;
                 let b = &f.binding;
                 let read = decode_field(crate_path, f, message);
+                // `mut`, so that a constant of the binding's name, where the type is
+                // defined, is an error: without it, the pattern compares the field's value
+                // with the constant, and the value built has the constant's.
                 quote! {
-                    let ::core::option::Option::Some(#b) =
+                    let ::core::option::Option::Some(mut #b) =
                         record.field(#crate_path::FieldId::new(#id), #read)?
                     else {
                         return ::core::result::Result::Ok(::core::option::Option::None);

@@ -120,6 +120,19 @@
 //! }
 //! ```
 //!
+//! A constant where the type is defined, named as the derive's local for a field is --
+//! `__field` and the field's position:
+//!
+//! ```compile_fail
+//! #![allow(non_upper_case_globals)]
+//! const __field0: u8 = 5;
+//!
+//! #[derive(candid::CandidType)]
+//! struct Fields {
+//!     a: u8,
+//! }
+//! ```
+//!
 //! A hand-written [`CandidType`], [`Encode`] or [`Decode`] needs the other items here: the
 //! builder and its [`Slot`]s and [`Composite`]s, and the readers and writers of values.
 //! The derive's code names the same items, and no others.
