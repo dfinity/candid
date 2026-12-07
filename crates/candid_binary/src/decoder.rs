@@ -202,10 +202,10 @@ pub struct Limits {
     /// argument being at depth 0. A value the receiver reads counts at the receiver's
     /// types, and one it skips counts on from there, at the sender's.
     ///
-    /// A receiver nests as the values do, on the stack: about 450 bytes a level for
-    /// `candid_value` on wasm32, so the default of 1024 takes under half of the 1 MiB
-    /// stack a Rust canister has by default. Skipping keeps an entry of tens of bytes on
-    /// the heap for each level open.
+    /// A receiver nests as the values do, on the stack: on wasm32, about 176 bytes a
+    /// level for a derived type, and up to about 410 for `candid_value`, so the default
+    /// of 1024 takes under half of the 1 MiB stack a Rust canister has by default.
+    /// Skipping keeps an entry of tens of bytes on the heap for each level open.
     pub depth: usize,
     /// The most values the receiver may be handed: each argument, field, element,
     /// alternative and `opt`'s content it is given to read, whether the message has it or

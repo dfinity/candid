@@ -50,6 +50,9 @@ impl<'a> Reader<'a> {
     /// A rejection at `position`, unless the message is rejected already: then the
     /// first rejection, which decides it.
     pub(crate) fn fail<T>(&mut self, position: usize, rejection: Rejection) -> Read<T> {
+        if let Some(e) = &self.rejected {
+            return Err(e.clone());
+        }
         self.reject(DecodeError::new(position, rejection))
     }
 
