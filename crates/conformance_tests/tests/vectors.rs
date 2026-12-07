@@ -326,7 +326,7 @@ const NOT_SHORTEST: &[&str] = &[
 
 /// Write `values` in a message with `header`.
 fn write(header: Header, values: &[candid_value::Value]) -> Result<Vec<u8>, String> {
-    let mut encoder = Encoder::new(header);
+    let mut encoder = Encoder::new(&header);
     for v in values {
         let writer = encoder.argument().map_err(|e| e.to_string())?;
         v.encode(writer).map_err(|e| e.to_string())?;
@@ -584,7 +584,7 @@ fn well_formed_types<'a>(
 /// Write a table in a message and read it back: the same table.
 fn table_roundtrip(table: TypeTable) -> Result<(), String> {
     let header = candid_binary::Header::new(table, Vec::new()).map_err(|e| e.to_string())?;
-    let bytes = candid_binary::Encoder::new(header.clone())
+    let bytes = candid_binary::Encoder::new(&header)
         .finish()
         .map_err(|e| format!("a message cannot be finished: {e}"))?;
     let decoder = candid_binary::Decoder::new(&bytes)

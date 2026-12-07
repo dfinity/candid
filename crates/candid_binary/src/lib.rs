@@ -46,6 +46,6 @@ mod writer;
 pub use decoder::{Decoder, Limits};
 pub use encoder::Encoder;
 pub use error::{DecodeError, EncodeError, Rejection, UnresolvedArgument};
-pub use header::Header;
-pub use value_reader::{Decode, Integer, Natural, RecordReader, ValueReader};
+pub use header::{Header, WrittenHeader};
+pub use value_reader::{Decode, DecodeOwned, Integer, Natural, RecordReader, ValueReader};
 pub use writer::{Encode, RecordWriter, ValueWriter, VecWriter};

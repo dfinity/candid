@@ -50,6 +50,14 @@ pub trait Decode<'a>: Sized {
     }
 }
 
+/// A type that decodes from a message of any lifetime, so owns all it holds: what a value
+/// that must outlive its message asks for, as serde's `DeserializeOwned` does.
+///
+/// Every `for<'a> Decode<'a>` type is one, by the impl below; nothing else is.
+pub trait DecodeOwned: for<'a> Decode<'a> {}
+
+impl<T: for<'a> Decode<'a>> DecodeOwned for T {}
+
 /// A `nat`, as the message has it: read it out at the size the receiver wants.
 #[derive(Clone, Copy, Debug)]
 pub struct Natural<'a> {
@@ -908,7 +916,8 @@ mod tests {
         t: Slot,
         write: impl FnOnce(crate::ValueWriter<'_>) -> Result<(), crate::EncodeError>,
     ) -> Vec<u8> {
-        let mut e = Encoder::new(Header::new(table(entries), vec![t]).unwrap());
+        let header = Header::new(table(entries), vec![t]).unwrap();
+        let mut e = Encoder::new(&header);
         write(e.argument().unwrap()).unwrap();
         e.finish().unwrap()
     }
@@ -1563,8 +1572,8 @@ mod tests {
 
     #[test]
     fn after_a_failed_argument_nothing_more_is_read() {
-        let mut e =
-            Encoder::new(Header::new(TypeTable::default(), vec![Slot::NAT, Slot::NAT]).unwrap());
+        let header = Header::new(TypeTable::default(), vec![Slot::NAT, Slot::NAT]).unwrap();
+        let mut e = Encoder::new(&header);
         e.argument().unwrap().nat(&[1]).unwrap();
         e.argument().unwrap().nat(&[2]).unwrap();
         let bytes = e.finish().unwrap();
@@ -1580,8 +1589,8 @@ mod tests {
 
     #[test]
     fn after_an_error_every_call_returns_it() {
-        let mut e =
-            Encoder::new(Header::new(TypeTable::default(), vec![Slot::NAT, Slot::NAT]).unwrap());
+        let header = Header::new(TypeTable::default(), vec![Slot::NAT, Slot::NAT]).unwrap();
+        let mut e = Encoder::new(&header);
         e.argument().unwrap().nat(&[1]).unwrap();
         e.argument().unwrap().nat(&[2]).unwrap();
         let bytes = e.finish().unwrap();
@@ -1700,7 +1709,8 @@ mod tests {
             (FieldId::new(0), Slot::NAT),
             (FieldId::new(1), Slot::NAT),
         ])];
-        let mut e = Encoder::new(Header::new(table(pair.clone()), vec![r(0), Slot::NAT]).unwrap());
+        let header = Header::new(table(pair.clone()), vec![r(0), Slot::NAT]).unwrap();
+        let mut e = Encoder::new(&header);
         let mut rec = e.argument().unwrap().record().unwrap();
         rec.field(FieldId::new(0)).unwrap().nat(&[1]).unwrap();
         rec.field(FieldId::new(1)).unwrap().nat(&[2]).unwrap();

@@ -18,7 +18,7 @@ use crate::value_reader::{Decode, ValueReader};
 /// # use candid_binary::{Decoder, Encoder, Header};
 /// # use candid_types::{Slot, TypeTable};
 /// let header = Header::new(TypeTable::default(), vec![Slot::NAT]).unwrap();
-/// let mut encoder = Encoder::new(header);
+/// let mut encoder = Encoder::new(&header);
 /// encoder.argument()?.nat(&[5])?;
 /// let bytes = encoder.finish()?;
 ///

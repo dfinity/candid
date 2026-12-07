@@ -309,7 +309,8 @@ mod tests {
         write: impl FnOnce(ValueWriter<'_>) -> Result<(), EncodeError>,
     ) -> (TypeTable, Vec<u8>) {
         let table = candid_types::RawTypeTable::from(entries).check().unwrap();
-        let mut e = Encoder::new(Header::new(table.clone(), vec![slot]).unwrap());
+        let header = Header::new(table.clone(), vec![slot]).unwrap();
+        let mut e = Encoder::new(&header);
         write(e.argument().unwrap()).unwrap();
         (table, e.finish().unwrap())
     }
@@ -454,11 +455,13 @@ mod tests {
     #[test]
     fn none_is_written_only_at_an_opt() {
         for slot in [Slot::NULL, Slot::RESERVED] {
-            let mut e = Encoder::new(Header::new(TypeTable::default(), vec![slot]).unwrap());
+            let header = Header::new(TypeTable::default(), vec![slot]).unwrap();
+            let mut e = Encoder::new(&header);
             let got = None::<u8>.encode(e.argument().unwrap());
             assert_eq!(got, Err(EncodeError::NotOfType { slot, value: "opt" }));
             // As `Some` is not.
-            let mut e = Encoder::new(Header::new(TypeTable::default(), vec![slot]).unwrap());
+            let header = Header::new(TypeTable::default(), vec![slot]).unwrap();
+            let mut e = Encoder::new(&header);
             assert!(Some(5u8).encode(e.argument().unwrap()).is_err());
         }
     }
