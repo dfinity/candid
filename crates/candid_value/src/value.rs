@@ -426,7 +426,7 @@ mod tests {
 
     fn encode(entries: Vec<Composite>, t: Slot, v: &Value) -> Result<Vec<u8>, EncodeError> {
         let header = Header::new(RawTypeTable::from(entries).check().unwrap(), vec![t]).unwrap();
-        let mut e = Encoder::new(header);
+        let mut e = Encoder::new(&header);
         v.encode(e.argument()?)?;
         e.finish()
     }

@@ -12,8 +12,9 @@
   types, which is coercion;
 - `candid_value`: the dynamic value of [Value.lean](../lean/Candid/Value.lean), which
   `candid_binary` writes and reads;
-- `candid`: the facade. So far `CandidType` and the `TypeBuilder` it adds types to, for
-  Rust's own types;
+- `candid`: the facade. `CandidType` and the `TypeBuilder` it adds types to, for
+  Rust's own types and through `#[derive(CandidType)]`; and argument lists, written and
+  read;
 - `conformance_tests`: not a library, but the one test that reads
   [conformance/vectors/](../conformance/vectors/) and asks each crate what it can answer:
   the `hash`, `wellformed`, `equivalent` and `subtype` vectors, every table the other vectors promise
@@ -53,7 +54,7 @@ candid_binary     Binary.md. Encoding, and decoding at the receiver's types -- w
    ├───────────────────────────┐
 candid_value                candid (facade) + derive macro
    Types.md, Section 4:     CandidType trait, native decode trait (no serde),
-   the dynamic value        Encode!/Decode!
+   the dynamic value        argument lists
                                ↑
 candid_syntax     Did.md + TextValues.md. One lexer; .did parsing, imports and type
                   checking; value text and printing; spans, diagnostics.
@@ -430,6 +431,36 @@ not yet proved.
       struct, not the function's name (CLAUDE.md, anti-pattern 4); `DecodeOwned`; an
       error that names the argument a failure is in. Benchmarked against 0.10 with
       the canbench suite of `rust/bench`, which counts Wasm instructions.
+
+      A list's types -- its table, and the header a message of it starts with -- are
+      built once for each list, not once for each message. Building them costs more
+      than writing a small message's values, and they depend only on the Rust types, so
+      one kept is the same as one built again; what keeps them is the caller, as a
+      canister keeps one for each of its methods' lists, never a global cache
+      ([CLAUDE.md](CLAUDE.md), anti-pattern 2).
+
+      As built: an argument list is a tuple, `()` for none (`ArgumentList`, and
+      `DecodeArgumentList<'a>` to read one). `ArgumentTypes<A>` builds a list's types
+      once and keeps them, with the `Limits` a message is read within, set by
+      `with_limits`: so the options are a struct, not a family of functions.
+      `encode_arguments` and `decode_arguments` build them for one message. An `Encoder`
+      borrows its header, and kept types keep theirs written, as a `WrittenHeader`, whose
+      bytes each message copies: so a message of kept types costs only its values. A failure is
+      `ArgumentError::DoesNotCoerce`, naming the argument, once the rest of the message
+      is read and found well formed: a rejection after it is the answer instead, as
+      `decodeAt` has it. `DecodeOwned` is `candid_binary`'s, beside `Decode`. Checked:
+      wherever a vector's receiver is one argument of a Rust type's type,
+      `conformance_tests` reads the message again through `ArgumentTypes` for that type,
+      at the Rust type's own table, and requires `Value`'s answer. The benchmarks are
+      `bench/`, `rust/bench`'s suite in the facade, run with `canbench` there. Against
+      0.10: decoding records, variants and options takes 25 to 60% fewer instructions,
+      and references 99% fewer; 1,000 small messages take 16 times fewer to write and 4
+      times fewer to read, with kept types. Writing records and variants takes 25% to 3
+      times more, and a `vec` of fixed-size numbers 4 to 30 times more, written or read:
+      those are what to make faster next. A derived receiver nests on
+      the stack as `Value` does: a list 2,048 long, 4,096 levels deep, overflows a
+      canister's 1 MiB stack, so the suite's two lists are 400 long; 1,023 levels, under
+      the default `Limits::depth`, run.
 
    `candid_method` and `export_service` are not in this step. They need another way to
    gather a service's methods than state shared between macro expansions

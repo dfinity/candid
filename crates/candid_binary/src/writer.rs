@@ -462,7 +462,7 @@ mod tests {
         let h = header(entries, vec![t]);
         let mut empty = Vec::new();
         h.encode(&mut empty);
-        let mut e = Encoder::new(h);
+        let mut e = Encoder::new(&h);
         write(e.argument()?)?;
         Ok(e.finish()?[empty.len()..].to_vec())
     }
@@ -684,7 +684,8 @@ mod tests {
         });
         assert_eq!(nested, Err(EncodeError::Unfinished));
         // A dropped argument writer.
-        let mut e = Encoder::new(header(entries, vec![Slot::NAT, Slot::NAT]));
+        let header = header(entries, vec![Slot::NAT, Slot::NAT]);
+        let mut e = Encoder::new(&header);
         let _ = e.argument().unwrap();
         assert_eq!(e.argument().map(drop), Err(EncodeError::Unfinished));
         assert_eq!(e.finish(), Err(EncodeError::Unfinished));

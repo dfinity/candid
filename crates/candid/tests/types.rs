@@ -227,7 +227,8 @@ fn a_generic_type_has_an_entry_for_each_argument() {
 /// `v`, written at its own type as the one argument of a message.
 fn message<T: CandidType>(v: &T) -> Vec<u8> {
     let (table, slot) = built::<T>();
-    let mut encoder = Encoder::new(Header::new(table, vec![slot]).unwrap());
+    let header = Header::new(table, vec![slot]).unwrap();
+    let mut encoder = Encoder::new(&header);
     v.encode(encoder.argument().unwrap()).unwrap();
     encoder.finish().unwrap()
 }
@@ -299,7 +300,8 @@ fn a_blob_is_the_bytes_of_its_elements() {
     // `Vec<u8>` writes a blob; `Value::Vec` writes each `nat8`.
     let elements = Value::Vec((0..=255u8).map(Value::Nat8).collect());
     let (table, slot) = built::<Vec<u8>>();
-    let mut encoder = Encoder::new(Header::new(table, vec![slot]).unwrap());
+    let header = Header::new(table, vec![slot]).unwrap();
+    let mut encoder = Encoder::new(&header);
     elements.encode(encoder.argument().unwrap()).unwrap();
     let one_by_one = encoder.finish().unwrap();
     assert_eq!(message(&(0..=255u8).collect::<Vec<u8>>()), one_by_one);

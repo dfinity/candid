@@ -6,8 +6,12 @@
 //! encodes back. The one exception is a value the Rust type cannot hold, as `u128` holds
 //! only some `nat`s: where `Value` reads one, the Rust type must reject the message for
 //! it ([`Rejection::OutOfRange`]).
+//!
+//! Where the receiver has only that argument, the message is read once more, through the
+//! facade's [`ArgumentTypes`] for `(R,)`: at the Rust type's own table, built apart from
+//! the receiver's, with a failure an [`ArgumentError`]. The answer is the same.
 
-use candid::{CandidType, Decode, Int, Nat, Principal, TypeBuilder};
+use candid::{ArgumentError, ArgumentTypes, CandidType, Decode, Int, Nat, Principal, TypeBuilder};
 use candid_binary::{DecodeError, Decoder, Encoder, Header, Limits, Rejection};
 use candid_types::{Root, Slot, TypeTable, is_equivalent};
 use candid_value::Value;
@@ -23,6 +27,9 @@ pub(crate) struct RustType {
     /// Read `bytes` at `receiver`, argument `index` as this type and the others as
     /// `Value`s, within `limits`.
     read: fn(&[u8], &Header, usize, Limits) -> Answer,
+    /// Read `bytes` as this type's one-argument list, through [`ArgumentTypes`], within
+    /// `limits`.
+    read_alone: fn(&[u8], Limits) -> Answer,
     /// Whether this type holds a value of its Candid type.
     holds: fn(&Value) -> bool,
 }
@@ -41,6 +48,7 @@ impl RustType {
             table: types.finish().expect("a Rust type's table is well formed"),
             slot,
             read: read_as::<R>,
+            read_alone: read_alone::<R>,
             holds,
         }
     }
@@ -66,19 +74,24 @@ impl RustType {
         limits: Limits,
         answer: &Answer,
     ) -> Result<(), String> {
-        let got = (self.read)(bytes, receiver, index, limits);
-        let ok = match answer {
+        let agrees = |got: &Answer| match answer {
             Ok(Some(values)) if !(self.holds)(&values[index]) => matches!(
-                &got,
+                got,
                 Err(e) if matches!(e.rejection(), Rejection::OutOfRange { .. })
             ),
-            _ => &got == answer,
+            _ => got == answer,
         };
-        if ok {
-            Ok(())
-        } else {
-            Err(format!("argument {index} read as {}: {got:?}", self.name))
+        let got = (self.read)(bytes, receiver, index, limits);
+        if !agrees(&got) {
+            return Err(format!("argument {index} read as {}: {got:?}", self.name));
         }
+        if receiver.types().len() == 1 {
+            let got = (self.read_alone)(bytes, limits);
+            if !agrees(&got) {
+                return Err(format!("read as ({},): {got:?}", self.name));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -118,12 +131,26 @@ fn read_as<R: CandidType + for<'a> Decode<'a>>(
     Ok(Some(values))
 }
 
+/// `bytes` read as `(R,)`, through the facade, as an [`Answer`].
+fn read_alone<R: CandidType + for<'a> Decode<'a>>(bytes: &[u8], limits: Limits) -> Answer {
+    match ArgumentTypes::<(R,)>::new()
+        .with_limits(limits)
+        .decode(bytes)
+    {
+        Ok((r,)) => Ok(Some(vec![as_value(&r)])),
+        Err(ArgumentError::DoesNotCoerce { argument: 0 }) => Ok(None),
+        Err(ArgumentError::Rejected(e)) => Err(e),
+        Err(e) => panic!("an error a list of one cannot have: {e:?}"),
+    }
+}
+
 /// `r` as a `Value`: written at its own type, and read back.
 fn as_value<R: CandidType>(r: &R) -> Value {
     let mut types = TypeBuilder::new();
     let slot = types.add::<R>();
     let table = types.finish().expect("a Rust type's table is well formed");
-    let mut encoder = Encoder::new(Header::new(table, vec![slot]).expect("its slot resolves"));
+    let header = Header::new(table, vec![slot]).expect("its slot resolves");
+    let mut encoder = Encoder::new(&header);
     r.encode(encoder.argument().expect("one argument"))
         .expect("a Rust value has its own type");
     let bytes = encoder.finish().expect("every argument written");

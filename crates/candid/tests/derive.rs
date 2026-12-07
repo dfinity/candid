@@ -49,7 +49,8 @@ fn assert_type<T: CandidType + ?Sized>(entries: Vec<Composite>, root: Slot) {
 /// `v`, written at its own type as the one argument of a message.
 fn message<T: CandidType>(v: &T) -> Vec<u8> {
     let (table, slot) = built::<T>();
-    let mut encoder = Encoder::new(Header::new(table, vec![slot]).unwrap());
+    let header = Header::new(table, vec![slot]).unwrap();
+    let mut encoder = Encoder::new(&header);
     v.encode(encoder.argument().unwrap()).unwrap();
     encoder.finish().unwrap()
 }

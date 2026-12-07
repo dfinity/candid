@@ -137,16 +137,40 @@
 //! builder and its [`Slot`]s and [`Composite`]s, and the readers and writers of values.
 //! The derive's code names the same items, and no others.
 //!
-//! Still to come: encoding and decoding an argument list.
+//! A message is a list of arguments, which is a tuple here ([`ArgumentList`]): `()` is
+//! none, `(T,)` is one. [`encode_arguments`] writes one and [`decode_arguments`] reads
+//! one, building the tuple's types for that one message. A canister keeps
+//! [`ArgumentTypes`] instead, built once for each list of its methods, so that a message
+//! costs only its values:
+//!
+//! ```
+//! use candid::{decode_arguments, encode_arguments, ArgumentError};
+//!
+//! let bytes = encode_arguments(&(5u8, "five"))?;
+//! // The second argument is read as an `Option`, and the third, which the message does
+//! // not have, is `null`.
+//! let (n, text, more): (u8, Option<String>, Option<u8>) = decode_arguments(&bytes)?;
+//! assert_eq!((n, text.as_deref(), more), (5, Some("five"), None));
+//!
+//! // A `text` does not coerce to a `nat8`, and the error says which argument it is.
+//! let wrong: Result<(u8, u8), _> = decode_arguments(&bytes);
+//! assert_eq!(wrong, Err(ArgumentError::DoesNotCoerce { argument: 1 }));
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 //!
 //! No serde.
 
+mod arguments;
 mod candid_type;
 mod type_builder;
 
+pub use arguments::{
+    ArgumentError, ArgumentList, ArgumentTypes, DecodeArgumentList, decode_arguments,
+    encode_arguments,
+};
 pub use candid_binary::{
-    Decode, DecodeError, Encode, EncodeError, RecordReader, RecordWriter, ValueReader, ValueWriter,
-    VecWriter,
+    Decode, DecodeError, DecodeOwned, Decoder, Encode, EncodeError, Encoder, Header, Limits,
+    RecordReader, RecordWriter, ValueReader, ValueWriter, VecWriter, WrittenHeader,
 };
 pub use candid_derive::CandidType;
 pub use candid_type::CandidType;

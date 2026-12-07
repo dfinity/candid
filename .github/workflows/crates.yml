@@ -65,3 +65,9 @@ jobs:
           cargo build --locked --manifest-path "$MANIFEST" -p candid_types -p candid_binary --target thumbv7em-none-eabi
       - name: test
         run: cargo test --locked --manifest-path "$MANIFEST"
+      # `crates/bench` is a canister, in a workspace of its own, which canbench runs by
+      # hand. Linting it here keeps it building as the crates change.
+      - name: bench
+        run: |
+          cargo fmt --manifest-path crates/bench/Cargo.toml -- --check
+          cargo clippy --locked --release --target wasm32-unknown-unknown --manifest-path crates/bench/Cargo.toml -- -D warnings
