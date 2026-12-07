@@ -416,8 +416,9 @@ not yet proved.
       `struct Tree(Vec<Tree>)` does: `TypeBuilder::alias` reserves one only then. A
       derived type's key is its path, name and the line and column of its definition,
       so two types of one name in two functions of one module have two -- unless one
-      `macro_rules!` invocation writes both, or a generic type's Candid type depends on
-      more than its arguments' Candid types, as `TypeKey`'s docs say. A derived
+      `macro_rules!` invocation writes both, the two are one type from two versions of
+      one crate, or a generic type's Candid type depends on more than its arguments'
+      Candid types, as `TypeKey`'s docs say. A derived
       enum read at a type with an alternative it lacks -- a type that is not its own --
       rejects the message as `ReceiverMismatch`, through the now public
       `ValueReader::mismatch`. Checked: types against hand-written ones in the facade's
