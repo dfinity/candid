@@ -31,14 +31,125 @@
 //! ([`candid_binary::Rejection::OutOfRange`]): never read as another value, and never as a
 //! failure, which an enclosing `opt` would make `null`.
 //!
-//! Still to come: the derive, and encoding and decoding an argument list.
+//! A struct or an enum has a Candid type through `#[derive(CandidType)]`: see
+//! [`CandidType`](derive@CandidType) for what it makes of each shape of type.
+//!
+//! ```
+//! use candid::{CandidType, Nat};
+//!
+//! /// `record { id : nat; name : text; tags : vec text }`
+//! #[derive(CandidType)]
+//! struct Profile {
+//!     id: Nat,
+//!     #[candid(rename = "name")]
+//!     display_name: String,
+//!     tags: Vec<String>,
+//! }
+//!
+//! /// `variant { active; suspended : text }`
+//! #[derive(CandidType)]
+//! enum Status {
+//!     #[candid(rename = "active")]
+//!     Active,
+//!     #[candid(rename = "suspended")]
+//!     Suspended(String),
+//! }
+//! ```
+//!
+//! The derive rejects what has no Candid type, or no one type. Two fields with one id:
+//!
+//! ```compile_fail
+//! #[derive(candid::CandidType)]
+//! struct Twice {
+//!     a: u8,
+//!     #[candid(rename = "a")]
+//!     b: u8,
+//! }
+//! ```
+//!
+//! Two variants with one id:
+//!
+//! ```compile_fail
+//! #[derive(candid::CandidType)]
+//! enum Twice {
+//!     A,
+//!     #[candid(rename = "A")]
+//!     B,
+//! }
+//! ```
+//!
+//! An attribute it does not know, or one where it does not apply:
+//!
+//! ```compile_fail
+//! #[derive(candid::CandidType)]
+//! struct Skipped {
+//!     #[candid(skip)]
+//!     a: u8,
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! #[derive(candid::CandidType)]
+//! #[candid(rename = "Other")]
+//! struct Renamed {
+//!     a: u8,
+//! }
+//! ```
+//!
+//! A rename that would do nothing, on the one field of a newtype:
+//!
+//! ```compile_fail
+//! #[derive(candid::CandidType)]
+//! struct Id(#[candid(rename = "id")] u64);
+//! ```
+//!
+//! A union, and a const generic parameter:
+//!
+//! ```compile_fail
+//! #[derive(candid::CandidType)]
+//! union Either {
+//!     a: u8,
+//!     b: i8,
+//! }
+//! ```
+//!
+//! ```compile_fail
+//! #[derive(candid::CandidType)]
+//! struct Fixed<const N: usize> {
+//!     a: u8,
+//! }
+//! ```
+//!
+//! A constant where the type is defined, named as the derive's local for a field is --
+//! `__field` and the field's position:
+//!
+//! ```compile_fail
+//! #![allow(non_upper_case_globals)]
+//! const __field0: u8 = 5;
+//!
+//! #[derive(candid::CandidType)]
+//! struct Fields {
+//!     a: u8,
+//! }
+//! ```
+//!
+//! A hand-written [`CandidType`], [`Encode`] or [`Decode`] needs the other items here: the
+//! builder and its [`Slot`]s and [`Composite`]s, and the readers and writers of values.
+//! The derive's code names the same items, and no others.
+//!
+//! Still to come: encoding and decoding an argument list.
 //!
 //! No serde.
 
 mod candid_type;
 mod type_builder;
 
-pub use candid_binary::{Decode, Encode};
+pub use candid_binary::{
+    Decode, DecodeError, Encode, EncodeError, RecordReader, RecordWriter, ValueReader, ValueWriter,
+    VecWriter,
+};
+pub use candid_derive::CandidType;
 pub use candid_type::CandidType;
+pub use candid_types::{Composite, FieldId, Slot};
 pub use candid_value::{Int, Nat, Principal, Value};
 pub use type_builder::{TypeBuilder, TypeKey};

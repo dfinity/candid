@@ -14,6 +14,9 @@ use crate::TypeBuilder;
 /// [`TypeBuilder`] the caller passes, and its slot comes back. A type's entries depend on
 /// that builder and nothing else -- not on what was interned before it in another one.
 ///
+/// A struct or an enum gets one, and `Encode` and `Decode`, from `#[derive(CandidType)]`
+/// ([`derive@crate::CandidType`]).
+///
 /// Decoding is not required: a type that borrows from a message, such as `&str`, is
 /// decoded at the message's lifetime ([`candid_binary::Decode`]), and a bound here would
 /// shut out every type that is only ever encoded.
