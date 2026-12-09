@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-09
+
+### Candid 0.10.42
+
+* Non-breaking changes:
+  + Replaced the unmaintained [`paste`](https://github.com/dtolnay/paste) crate ([RUSTSEC-2024-0436](https://rustsec.org/advisories/RUSTSEC-2024-0436)) with its maintained fork [`pastey`](https://github.com/as1100k/pastey). `paste` was used only inside three private `macro_rules!` helpers that name the generated `serialize_*`, `deserialize_*` and `visit_*` methods, and `pastey` expands them to the same code, so the API, behaviour and wire format are unchanged. Crates that depend on candid no longer pull in `paste` through it.
+  + Requires `anyhow` 1.0.103 or later ([RUSTSEC-2026-0190](https://rustsec.org/advisories/RUSTSEC-2026-0190)). `Error::Custom` holds `anyhow::Error` values with context attached, and calling `downcast_mut` on such a value is unsound in earlier `anyhow` versions.
+
+### candid_parser 0.4.4
+
+* Requires `candid` 0.10.42, so it no longer pulls in `paste`, and `anyhow` 1.0.103 or later ([RUSTSEC-2026-0190](https://rustsec.org/advisories/RUSTSEC-2026-0190)): its `Error::Custom` also holds `anyhow::Error` values with context attached.
+
 ## 2026-12-01
 
 ### candid_parser 0.4.3

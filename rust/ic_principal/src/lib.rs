@@ -90,7 +90,7 @@ pub enum PrincipalError {
 ///
 /// // CBOR is not human readable, so will serialize to bytes.
 /// assert_eq!(
-///     serde_cbor::to_vec(&Data { id: id.clone() }).unwrap(),
+///     serde_cbor_2::to_vec(&Data { id: id.clone() }).unwrap(),
 ///     &[161, 98, 105, 100, 73, 239, 205, 171, 0, 0, 0, 0, 0, 1],
 /// );
 /// # }

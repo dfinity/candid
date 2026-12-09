@@ -25,7 +25,7 @@ sha2 = { version = "0.10.1", optional = true }
 thiserror = { version = "1.0", optional = true }
 
 [dev-dependencies]
-serde_cbor = "0.11.2"
+serde_cbor_2 = "0.13.0"
 serde_json = "1.0.74"
 serde_test = "1.0.137"
 impls = "1"
