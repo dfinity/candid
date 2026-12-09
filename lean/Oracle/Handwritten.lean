@@ -709,7 +709,12 @@ def coerceVecChecks : List Vector :=
     -- Pointwise, with no premise on the types: an empty vector coerces whatever its
     -- element types, although `vec nat !<: vec text`.
   , expectCoerce (.vec []) (entry (.vec nat)) (entry (.vec text)) (some (.vec []))
-      "vec {} : vec nat ~> vec {} : vec text (no premise on the element types)" ]
+      "vec {} : vec nat ~> vec {} : vec text (no premise on the element types)"
+    -- A fixed-width number coerces only to itself: no widening.
+  , expectCoerce (.vec [.nat32 1]) (entry (.vec nat32)) (entry (.vec nat64)) none
+      "vec {1} : vec nat32 ~> reject : vec nat64"
+  , expectCoerce (.vec []) (entry (.vec text)) (entry (.vec nat64)) (some (.vec []))
+      "vec {} : vec text ~> vec {} : vec nat64" ]
 
 def coerceRecordChecks : List Vector :=
   [ expectCoerce (recordVal [("a", .nat 1), ("b", .text "x")])
@@ -902,6 +907,35 @@ def decodeOptVecChecks : List Vector :=
       (some [.vec [.nat8 1, .nat8 2, .nat8 3]]) "decode: vec nat8"
   , expectDecode "4449444c 01 6d 7b 01 00 03 01 02" (typesOf do return [← intern (.vec nat8)])
       none "decode: vec runs past the end"
+  , expectDecode "4449444c 01 6d 76 01 00 02 fe ff 2c 01" (typesOf do return [← intern (.vec int16)])
+      (some [.vec [.int16 (-2), .int16 300]]) "decode: vec int16"
+  , expectDecode "4449444c 01 6d 78 01 00 02 01 00 00 00 00 00 00 00 02 00 00"
+      (typesOf do return [← intern (.vec nat64)]) none
+      "decode: vec nat64 runs past the end within an element"
+  , expectDecode "4449444c 01 6d 7a 01 00 02 01 00 ff ff"
+      (typesOf do return [← intern (.vec nat16)])
+      (some [.vec [.nat16 1, .nat16 65535]]) "decode: vec nat16"
+  , expectDecode "4449444c 01 6d 79 01 00 02 01 00 00 00 ff ff ff ff"
+      (typesOf do return [← intern (.vec nat32)])
+      (some [.vec [.nat32 1, .nat32 4294967295]]) "decode: vec nat32"
+  , expectDecode "4449444c 01 6d 77 01 00 02 ff 7f"
+      (typesOf do return [← intern (.vec int8)])
+      (some [.vec [.int8 (-1), .int8 (127)]]) "decode: vec int8"
+  , expectDecode "4449444c 01 6d 75 01 00 02 fe ff ff ff 01 00 00 00"
+      (typesOf do return [← intern (.vec int32)])
+      (some [.vec [.int32 (-2), .int32 (1)]]) "decode: vec int32"
+  , expectDecode "4449444c 01 6d 74 01 00 02 fe ff ff ff ff ff ff ff 01 00 00 00 00 00 00 00"
+      (typesOf do return [← intern (.vec int64)])
+      (some [.vec [.int64 (-2), .int64 (1)]]) "decode: vec int64"
+  , expectDecode "4449444c 01 6d 73 01 00 02 00 00 80 3f 00 00 00 80"
+      (typesOf do return [← intern (.vec float32)])
+      (some [.vec [.float32 0x3f800000, .float32 0x80000000]]) "decode: vec float32"
+  , expectDecode "4449444c 01 6d 72 01 00 01 01 00 00 00 00 00 f8 7f"
+      (typesOf do return [← intern (.vec float64)])
+      (some [.vec [.float64 0x7ff8000000000001]]) "decode: vec float64"
+  , expectDecode "4449444c 01 6d 73 01 00 02 00 00 80 3f 00 00"
+      (typesOf do return [← intern (.vec float32)]) none
+      "decode: vec float32 runs past the end within an element"
   , expectDecode "4449444c 01 6d 7f 01 00 03" (typesOf do return [← intern (.vec null)])
       (some [.vec [.null, .null, .null]]) "decode: vec null, whose elements take no bytes" ]
 

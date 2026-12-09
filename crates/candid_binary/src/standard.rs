@@ -12,7 +12,7 @@
 //! | `str`, `String`, `&str` | `text` |
 //! | `Principal`, with the `ic_principal` feature | `principal` |
 //! | `Option<T>` | `opt T` |
-//! | `[T]`, `Vec<T>` | `vec T`; `Vec<u8>` and `&[u8]` as a blob, in one step |
+//! | `[T]`, `Vec<T>` | `vec T`; of a fixed-width number, all its bytes in one step, and `&[u8]` as a blob |
 //! | `Box<T>` | `T` |
 //! | `(A, B, ...)` | `record { 0 : A; 1 : B; ... }` |
 //!
@@ -31,11 +31,11 @@ use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use candid_types::{Composite, FieldId, Slot};
+use candid_types::{Composite, FieldId, Primitive, Slot};
 
 use crate::error::{DecodeError, EncodeError};
 use crate::value_reader::{Decode, ValueReader};
-use crate::writer::{Encode, ValueWriter};
+use crate::writer::{Encode, ValueWriter, encode_each};
 
 type Outcome<T> = Result<Option<T>, DecodeError>;
 
@@ -68,11 +68,63 @@ macro_rules! primitive {
     )*};
 }
 
-primitive! {
-    bool => bool,
-    u16 => nat16, u32 => nat32, u64 => nat64,
-    i8 => int8, i16 => int16, i32 => int32, i64 => int64,
-    f32 => float32, f64 => float64,
+primitive! { bool => bool }
+
+/// A fixed-width number, through one reader and one writer method; and a `vec` of them all
+/// at once, as the bytes each would be.
+macro_rules! fixed_width {
+    ($($t:ty => $method:ident, $primitive:ident),* $(,)?) => {$(
+        impl Encode for $t {
+            fn encode(&self, writer: ValueWriter<'_>) -> Result<(), EncodeError> {
+                writer.$method(*self)
+            }
+
+            fn encode_slice(values: &[$t], writer: ValueWriter<'_>) -> Result<(), EncodeError> {
+                if !writer.is_vec_of(Primitive::$primitive) {
+                    return encode_each(values, writer);
+                }
+                const WIDTH: usize = size_of::<$t>();
+                let write = |out: &mut Vec<u8>| {
+                    let start = out.len();
+                    out.resize(start + size_of_val(values), 0);
+                    for (bytes, v) in out[start..].chunks_exact_mut(WIDTH).zip(values) {
+                        bytes.copy_from_slice(&v.to_le_bytes());
+                    }
+                };
+                writer.fixed_elements(Primitive::$primitive, values.len(), stringify!($method), write)
+            }
+        }
+
+        impl Decode<'_> for $t {
+            fn try_decode(reader: ValueReader<'_, '_>) -> Outcome<$t> {
+                reader.$method()
+            }
+
+            fn try_decode_vec(reader: ValueReader<'_, '_>) -> Outcome<Vec<$t>> {
+                if !reader.is_vec_of(Primitive::$primitive) {
+                    return reader.vec(<$t>::try_decode);
+                }
+                let bytes = reader.fixed_elements(Primitive::$primitive, stringify!($method))?;
+                Ok(bytes.map(|bytes| {
+                    const WIDTH: usize = size_of::<$t>();
+                    // As many as the message has bytes for, which it has.
+                    let mut values = alloc::vec![<$t>::default(); bytes.len() / WIDTH];
+                    for (v, c) in values.iter_mut().zip(bytes.chunks_exact(WIDTH)) {
+                        let mut le_bytes = [0; WIDTH];
+                        le_bytes.copy_from_slice(c);
+                        *v = <$t>::from_le_bytes(le_bytes);
+                    }
+                    values
+                }))
+            }
+        }
+    )*};
+}
+
+fixed_width! {
+    u16 => nat16, Nat16, u32 => nat32, Nat32, u64 => nat64, Nat64,
+    i8 => int8, Int8, i16 => int16, Int16, i32 => int32, Int32, i64 => int64, Int64,
+    f32 => float32, Float32, f64 => float64, Float64,
 }
 
 impl Encode for u128 {
@@ -133,6 +185,9 @@ impl Encode for u8 {
     }
 
     fn encode_slice(values: &[u8], writer: ValueWriter<'_>) -> Result<(), EncodeError> {
+        if !writer.is_vec_of(Primitive::Nat8) {
+            return encode_each(values, writer);
+        }
         writer.blob(values)
     }
 }
@@ -143,6 +198,9 @@ impl Decode<'_> for u8 {
     }
 
     fn try_decode_vec(reader: ValueReader<'_, '_>) -> Outcome<Vec<u8>> {
+        if !reader.is_vec_of(Primitive::Nat8) {
+            return reader.vec(u8::try_decode);
+        }
         Ok(reader.blob()?.map(<[u8]>::to_vec))
     }
 }
@@ -320,6 +378,130 @@ mod tests {
         let mut bytes = vec![0; 16];
         bytes.push(1);
         bytes
+    }
+
+    /// `values` at `vec q`: all at once, and one by one, write the same bytes and read
+    /// back the same values.
+    fn vec_agrees<T>(q: Primitive, values: &[T])
+    where
+        T: Encode + for<'a> Decode<'a> + PartialEq + core::fmt::Debug,
+    {
+        let entries = vec![Composite::Vec(Slot::Primitive(q))];
+        let t = Slot::Ref(candid_types::TypeRef::new(0));
+        let (table, at_once) = message(entries.clone(), t, |w| values.encode(w));
+        let (_, one_by_one) = message(entries, t, |w| {
+            let mut elements = w.vec(values.len())?;
+            for v in values {
+                v.encode(elements.element()?)?;
+            }
+            elements.finish()
+        });
+        assert_eq!(at_once, one_by_one, "{q:?}");
+        let mut d = Decoder::new(&at_once).unwrap();
+        let read = d.argument::<Vec<T>>(table.root(t).unwrap()).unwrap();
+        d.finish().unwrap();
+        assert_eq!(read.as_deref(), Some(values), "{q:?}");
+        // Written at another type: only the empty vector is.
+        let other = vec![Composite::Vec(Slot::TEXT)];
+        let header = Header::new(
+            candid_types::RawTypeTable::from(other).check().unwrap(),
+            vec![t],
+        );
+        let header = header.unwrap();
+        let mut e = Encoder::new(&header);
+        let written = values.encode(e.argument().unwrap());
+        assert_eq!(written.is_ok(), values.is_empty(), "{q:?}");
+    }
+
+    #[test]
+    // `u16::try_decode_vec` names one lifetime of `Decode<'_>`; a closure is for any.
+    #[allow(clippy::redundant_closure)]
+    fn at_another_type_a_vec_is_read_and_written_one_by_one() {
+        let nat32s = vec![Composite::Vec(Slot::Primitive(Primitive::Nat32))];
+        let t = Slot::Ref(candid_types::TypeRef::new(0));
+        let empty = message(nat32s.clone(), t, |w| w.vec(0)?.finish()).1;
+        let one = message(nat32s.clone(), t, |w| {
+            let mut v = w.vec(1)?;
+            v.element()?.nat32(1)?;
+            v.finish()
+        });
+        let (receiver, one) = one;
+        let text = message(vec![], Slot::TEXT, |w| w.text("a"));
+        // Read at `vec nat32`, and at `text`: whatever each answers, both do.
+        for (bytes, table, u) in [
+            (&empty, &receiver, t),
+            (&one, &receiver, t),
+            (&text.1, &text.0, Slot::TEXT),
+        ] {
+            let read = |f: fn(ValueReader<'_, '_>) -> Outcome<Vec<u16>>| {
+                let mut d = Decoder::new(bytes).unwrap();
+                d.argument_with(table.root(u).unwrap(), f)
+            };
+            assert_eq!(
+                read(|r| u16::try_decode_vec(r)),
+                read(|r| r.vec(u16::try_decode))
+            );
+            let read = |f: fn(ValueReader<'_, '_>) -> Outcome<Vec<u8>>| {
+                let mut d = Decoder::new(bytes).unwrap();
+                d.argument_with(table.root(u).unwrap(), f)
+            };
+            assert_eq!(
+                read(|r| u8::try_decode_vec(r)),
+                read(|r| r.vec(u8::try_decode))
+            );
+        }
+        // Written at `vec nat32`, and at `text`: the same error, or the same bytes.
+        for (table, slot) in [
+            (
+                candid_types::RawTypeTable::from(nat32s.clone())
+                    .check()
+                    .unwrap(),
+                t,
+            ),
+            (TypeTable::default(), Slot::TEXT),
+        ] {
+            let header = Header::new(table, vec![slot]).unwrap();
+            for values in [&[][..], &[1u16][..]] {
+                let write = |f: fn(&[u16], ValueWriter<'_>) -> Result<(), EncodeError>| {
+                    let mut e = Encoder::new(&header);
+                    f(values, e.argument().unwrap()).map(|()| e.finish().unwrap())
+                };
+                assert_eq!(write(u16::encode_slice), write(encode_each));
+            }
+            for values in [&[][..], &[1u8][..]] {
+                let write = |f: fn(&[u8], ValueWriter<'_>) -> Result<(), EncodeError>| {
+                    let mut e = Encoder::new(&header);
+                    f(values, e.argument().unwrap()).map(|()| e.finish().unwrap())
+                };
+                assert_eq!(write(u8::encode_slice), write(encode_each));
+            }
+        }
+    }
+
+    #[test]
+    fn fixed_widths_write_and_read_all_at_once_as_one_by_one() {
+        vec_agrees(Primitive::Nat8, &[0u8, 7, 255]);
+        vec_agrees(Primitive::Nat16, &[0u16, 1, u16::MAX]);
+        vec_agrees(Primitive::Nat32, &[0u32, 1 << 20, u32::MAX]);
+        vec_agrees(Primitive::Nat64, &[0u64, 1 << 40, u64::MAX]);
+        vec_agrees(Primitive::Int8, &[i8::MIN, -1, 0, i8::MAX]);
+        vec_agrees(Primitive::Int16, &[i16::MIN, -1, 0, i16::MAX]);
+        vec_agrees(Primitive::Int32, &[i32::MIN, -1, 0, i32::MAX]);
+        vec_agrees(Primitive::Int64, &[i64::MIN, -1, 0, i64::MAX]);
+        vec_agrees(Primitive::Float32, &[0.0f32, -1.5, f32::INFINITY]);
+        vec_agrees(Primitive::Float64, &[0.0f64, -1.5, f64::MIN_POSITIVE]);
+        vec_agrees::<u64>(Primitive::Nat64, &[]);
+        // A NaN keeps its payload, bit for bit.
+        let nan = f64::from_bits(0x7ff8_0000_dead_beef);
+        let entries = vec![Composite::Vec(Slot::Primitive(Primitive::Float64))];
+        let t = Slot::Ref(candid_types::TypeRef::new(0));
+        let (table, bytes) = message(entries, t, |w| [nan].encode(w));
+        let mut d = Decoder::new(&bytes).unwrap();
+        let read = d
+            .argument::<Vec<f64>>(table.root(t).unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(read[0].to_bits(), nan.to_bits());
     }
 
     #[test]
