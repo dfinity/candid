@@ -4,9 +4,9 @@
 //!
 //! Left out: `btreemap`, since the rewrite has no `CandidType` for maps yet, and `nns`,
 //! which parses `.did` text, which is `candid_syntax`'s, a later step. Changed:
-//! `option_list` and `variant_list` are 400 long, not 2048, and `extra_args` stops at
-//! 10,000 values, not the default 2^22, as 0.10's skips 10,000. Added: `small_message`,
-//! where building a message's types is most of its cost.
+//! `option_list` and `variant_list` raise `Limits::depth` for their 4,096 levels, and
+//! `extra_args` stops at 10,000 values, not the default 2^22, as 0.10's skips 10,000.
+//! Added: `small_message`, where building a message's types is most of its cost.
 
 use canbench_rs::{BenchResult, bench_fn, bench_scope};
 use candid::{
@@ -30,6 +30,29 @@ where
     (T,): DecodeArgumentList<'a>,
 {
     decode_arguments::<(T,)>(bytes).unwrap().0
+}
+
+/// [`round_trip`], within a `Limits::depth` of `depth`: for a value nested deeper than the
+/// default 1024, as the two lists of 2,048 are, each element two levels. 0.10 has no
+/// limit on Wasm, and reads these.
+fn deep_round_trip<T: CandidType + for<'a> candid::Decode<'a>>(
+    value: T,
+    depth: usize,
+) -> BenchResult {
+    let mut limits = Limits::default();
+    limits.depth = depth;
+    bench_fn(|| {
+        let bytes = {
+            let _p = bench_scope("1. Encoding");
+            encode(&value)
+        };
+        {
+            // The types built for the message, as `decode_arguments` builds them.
+            let _p = bench_scope("2. Decoding");
+            let types = ArgumentTypes::<(T,)>::new().with_limits(limits);
+            types.decode(&bytes).unwrap();
+        }
+    })
 }
 
 /// The usual benchmark: `value` written, then read back as a `T`.
@@ -71,10 +94,7 @@ fn vec_nat32() -> BenchResult {
 }
 
 fn option_list() -> BenchResult {
-    // 0.10's is 2048 long. Each element is two levels, an `opt` or a variant and a
-    // record, so 4,096 levels: past the default `Limits::depth`, and past what a derived
-    // receiver's recursion fits in a canister's 1 MiB stack.
-    let n = 400;
+    let n = 2048;
     #[derive(CandidType)]
     struct List {
         head: Int,
@@ -86,14 +106,11 @@ fn option_list() -> BenchResult {
             tail: acc,
         }))
     });
-    round_trip(list)
+    deep_round_trip(list, 2 * n as usize + 1)
 }
 
 fn variant_list() -> BenchResult {
-    // 0.10's is 2048 long. Each element is two levels, an `opt` or a variant and a
-    // record, so 4,096 levels: past the default `Limits::depth`, and past what a derived
-    // receiver's recursion fits in a canister's 1 MiB stack.
-    let n = 400;
+    let n = 2048;
     #[derive(CandidType)]
     enum VariantList {
         Nil,
@@ -102,7 +119,7 @@ fn variant_list() -> BenchResult {
     let list: VariantList = (0..n).fold(VariantList::Nil, |acc, x| {
         VariantList::Cons(Int::from(x), Box::new(acc))
     });
-    round_trip(list)
+    deep_round_trip(list, 2 * n as usize + 1)
 }
 
 fn nns_list_proposal() -> BenchResult {
@@ -319,7 +336,7 @@ fn vec_service() -> BenchResult {
     let header = Header::new(table, vec![slot]).unwrap();
     let services = Value::Vec(
         (0..1000u64)
-            .map(|i| Value::Service(Principal::from_slice(&i.to_be_bytes())))
+            .map(|i| Value::Service(Box::new(Principal::from_slice(&i.to_be_bytes()))))
             .collect(),
     );
 
