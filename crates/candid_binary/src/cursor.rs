@@ -300,24 +300,26 @@ impl<'a> Cursor<'a> {
         }
     }
 
-    /// `n` bytes, the elements of a `vec nat8`, each handed to the receiver and counted.
+    /// `n` elements of a fixed-width type, `width` bytes each, handed to the receiver and
+    /// counted: their bytes, all at once.
     ///
     /// The one step the elements one by one would take, and the same rejection at the
     /// same byte: each element is handed out, counted, then read, so the elements before
     /// one of those runs out are read, and the next one fails at the byte after them.
-    pub(crate) fn bytes_counted(&mut self, n: u64) -> Read<&'a [u8]> {
+    pub(crate) fn elements_counted(&mut self, n: u64, width: u64) -> Read<&'a [u8]> {
         let handed = self.limits.received - self.received;
         let room = self.limits.values - self.used;
-        let left = self.reader.rest().len() as u64;
+        let left = self.reader.rest().len() as u64 / width;
         let whole = n.min(handed).min(room).min(left);
-        let bytes = self.reader.bytes(whole)?;
+        // At most the bytes left, so no overflow.
+        let bytes = self.reader.bytes(whole * width)?;
         self.received += whole;
         self.used += whole;
         if whole == n {
             return Ok(bytes);
         }
         // The next element: it cannot be handed out, or its count runs out, or else its
-        // byte does.
+        // bytes do.
         self.receive()?;
         self.charge()?;
         self.fail(Rejection::EndOfInput)
@@ -469,6 +471,25 @@ impl<'a> Cursor<'a> {
     }
 }
 
+/// How many bytes a value of `p` takes, if always the same: the fixed-width numbers, which
+/// [`Cursor::primitive`] reads as [`Scalar::Fixed`].
+pub(crate) fn fixed_width(p: Primitive) -> Option<u64> {
+    match p {
+        Primitive::Nat8 | Primitive::Int8 => Some(1),
+        Primitive::Nat16 | Primitive::Int16 => Some(2),
+        Primitive::Nat32 | Primitive::Int32 | Primitive::Float32 => Some(4),
+        Primitive::Nat64 | Primitive::Int64 | Primitive::Float64 => Some(8),
+        Primitive::Null
+        | Primitive::Reserved
+        | Primitive::Empty
+        | Primitive::Bool
+        | Primitive::Nat
+        | Primitive::Int
+        | Primitive::Text
+        | Primitive::Principal => None,
+    }
+}
+
 /// `null <: t`: `null`, `reserved` and the options (`TypeTable.acceptsNull`).
 pub(crate) fn accepts_null(table: &TypeTable, slot: Slot) -> bool {
     match slot {
@@ -494,6 +515,17 @@ mod tests {
         let mut cursor = Cursor::new(Reader::new(&[]), Limits::default());
         let answer = cursor.is_infinite_option(table.root(r(0)).unwrap());
         (answer, cursor.infinite_options.into_iter().collect())
+    }
+
+    #[test]
+    fn a_fixed_width_is_what_a_value_takes() {
+        let bytes = [0u8; 16];
+        for p in Primitive::ALL {
+            let mut cursor = Cursor::new(Reader::new(&bytes), Limits::default());
+            let read = cursor.primitive(p).map(|s| matches!(s, Scalar::Fixed(_)));
+            let fixed = matches!(read, Ok(true)).then_some(cursor.position() as u64);
+            assert_eq!(fixed, fixed_width(p), "{p:?}");
+        }
     }
 
     #[test]

@@ -179,8 +179,9 @@ The first `Err` decides the message, even when a receiver drops it, or returns o
 own from elsewhere: the decoder returns it from every later call, `finish` among them,
 and hands out no more readers.
 
-**Fast paths are specialisations.** `vec nat8` read into a `&[u8]` or `Vec<u8>`, and
-text read into a `&str`, take the bytes in one step. They are the general path with
+**Fast paths are specialisations.** `vec nat8` read into a `&[u8]` or `Vec<u8>`, a
+`vec` of another fixed-width number read into a `Vec` of it, and text read into a
+`&str`, take the bytes in one step. They are the general path with
 the loop unrolled, covered by the same vectors (CLAUDE.md, anti-pattern 6): the same
 values counted, the same depth checked, and the same error at the same byte.
 
@@ -218,7 +219,8 @@ As built: `writer.null()` is the one `null` of `candid_value`, written as its ty
 `writer.opt()` is the present one. `nat` and `int` are given as their bytes
 (`writer.nat(&n.to_le_bytes())`), so `candid_binary` needs no big-number crate. A
 `vec nat8` can be written whole, with `writer.blob(bytes)`, which writes the bytes
-`writer.vec(len)` and a `nat8` each would. And every value handed out is written: each
+`writer.vec(len)` and a `nat8` each would; a slice of another fixed-width number is
+written whole the same way. And every value handed out is written: each
 writer knows how many values were owed when it was made, so a writer dropped unwritten,
 or one whose error was ignored, is found by the writer around it at its next call, and
 the message cannot be finished (`EncodeError::Unfinished`). That takes one counter, not a
@@ -461,8 +463,9 @@ not yet proved.
       `bench/`, `rust/bench`'s suite in the facade, run with `canbench` there. Against
       0.10: decoding records, variants and options takes 25 to 60% fewer instructions,
       and references 99% fewer; 1,000 small messages take 16 times fewer to write and 4
-      times fewer to read, with kept types. Writing records and variants takes 25% to 3
-      times more, and a `vec` of fixed-size numbers 4 to 30 times more, written or read:
+      times fewer to read, with kept types. A `vec` of fixed-size numbers is read in one
+      step, with 85 to 89% fewer instructions. Writing records and variants takes 25% to
+      3 times more, and writing a `vec` of fixed-size numbers 25% to 3.5 times more:
       those are what to make faster next. The suite's two lists of 2,048, 4,096 levels
       deep, raise `Limits::depth` to be read ([Limits](#limits)).
 
@@ -596,8 +599,8 @@ easy to miss:
   enables ([impls.rs:173](../rust/candid/src/types/impls.rs#L173)). v1 owes users a
   native spelling, and it is `Vec<u8>` itself, and `&[u8]`: they are read and written as
   a blob, in one step. `Encode::encode_slice` and `Decode::try_decode_vec` are how --
-  provided methods, element by element unless a type overrides them, as `u8` does,
-  the way `Hash::hash_slice` works in `std`. So no attribute and no newtype, and
+  provided methods, element by element unless a type overrides them, as `u8` and the
+  other fixed-width numbers do, the way `Hash::hash_slice` works in `std`. So no attribute and no newtype, and
   `Vec<u8>` cannot silently become a `vec nat8` of individually encoded elements.
 - **Foreign-format impls for leaf types are a separate question from the data
   model, and the answer is "optional feature, off by default."** `Nat`, `Int` and

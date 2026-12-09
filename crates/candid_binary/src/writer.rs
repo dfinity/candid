@@ -34,18 +34,28 @@ pub trait Encode {
     fn encode(&self, writer: ValueWriter<'_>) -> Result<(), EncodeError>;
 
     /// Write `values` as a `vec` of this type: what `[T]` and `Vec<T>` do. One element at
-    /// a time, unless a type has a faster way: `u8` writes them as a blob, in one step
-    /// ([`ValueWriter::blob`]), which writes the same bytes.
+    /// a time, unless a type has a faster way: the fixed-width numbers write all their
+    /// bytes in one step -- `u8` as a blob ([`ValueWriter::blob`]) -- which are the same
+    /// bytes.
     fn encode_slice(values: &[Self], writer: ValueWriter<'_>) -> Result<(), EncodeError>
     where
         Self: Sized,
     {
-        let mut elements = writer.vec(values.len())?;
-        for v in values {
-            v.encode(elements.element()?)?;
-        }
-        elements.finish()
+        encode_each(values, writer)
     }
+}
+
+/// `values` as a `vec`, one element at a time: [`Encode::encode_slice`] unless a type
+/// overrides it, and what an override does at a type its faster way is not for.
+pub(crate) fn encode_each<T: Encode>(
+    values: &[T],
+    writer: ValueWriter<'_>,
+) -> Result<(), EncodeError> {
+    let mut elements = writer.vec(values.len())?;
+    for v in values {
+        v.encode(elements.element()?)?;
+    }
+    elements.finish()
 }
 
 impl<T: Encode + ?Sized> Encode for &T {
@@ -275,14 +285,36 @@ impl<'w> ValueWriter<'w> {
     /// [`ValueWriter::nat8`] for each would write. So no bytes is the empty vector, which
     /// has every vector type.
     pub fn blob(self, bytes: &[u8]) -> Result<(), EncodeError> {
+        self.fixed_elements(Primitive::Nat8, bytes.len(), "blob", |out| {
+            out.extend_from_slice(bytes)
+        })
+    }
+
+    /// Whether the type is `vec p`: where [`ValueWriter::fixed_elements`] writes what the
+    /// elements one by one would.
+    pub(crate) fn is_vec_of(&self, p: Primitive) -> bool {
+        self.composite() == Some(&Composite::Vec(Slot::Primitive(p)))
+    }
+
+    /// A `vec p` of `len` values of a fixed-width number type `p`, all at once: `write`
+    /// appends their bytes, least significant first, as the method for `p` on each would.
+    /// So `len` of 0 is the empty vector, which has every vector type.
+    pub(crate) fn fixed_elements(
+        self,
+        p: Primitive,
+        len: usize,
+        value: &'static str,
+        write: impl FnOnce(&mut Vec<u8>),
+    ) -> Result<(), EncodeError> {
         let accepted = match self.composite() {
-            Some(&Composite::Vec(element)) => bytes.is_empty() || element == Slot::NAT8,
+            Some(&Composite::Vec(element)) => len == 0 || element == Slot::Primitive(p),
             _ => false,
         };
         if !accepted {
-            return Err(self.not_of_type("blob"));
+            return Err(self.not_of_type(value));
         }
-        write_bytes(&mut self.sink.out, bytes);
+        leb128::write_unsigned(&mut self.sink.out, len as u64);
+        write(&mut self.sink.out);
         self.sink.paid()
     }
 

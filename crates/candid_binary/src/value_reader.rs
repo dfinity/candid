@@ -27,7 +27,7 @@ use core::convert::Infallible;
 
 use candid_types::{Composite, FieldId, Primitive, Root, Slot, TypeTable};
 
-use crate::cursor::{Cursor, Pending, Scalar, accepts_null};
+use crate::cursor::{Cursor, Pending, Scalar, accepts_null, fixed_width};
 use crate::error::{DecodeError, Rejection};
 use crate::leb128;
 use crate::reader::Read;
@@ -43,8 +43,8 @@ pub trait Decode<'a>: Sized {
     fn try_decode(reader: ValueReader<'_, 'a>) -> Result<Option<Self>, DecodeError>;
 
     /// Read a `vec` of this type: what `Vec<T>` does. One element at a time, unless a
-    /// type has a faster way: `u8` takes them as a blob, in one step
-    /// ([`ValueReader::blob`]), which is the same answer.
+    /// type has a faster way: the fixed-width numbers take all their bytes in one step --
+    /// `u8` as a blob ([`ValueReader::blob`]) -- which is the same answer.
     fn try_decode_vec(reader: ValueReader<'_, 'a>) -> Result<Option<Vec<Self>>, DecodeError> {
         reader.vec(Self::try_decode)
     }
@@ -599,11 +599,30 @@ impl<'r, 'a> ValueReader<'r, 'a> {
 
     /// At `vec nat8`, all at once, borrowed from the message: what [`ValueReader::vec`]
     /// and [`ValueReader::nat8`] for each would read.
-    pub fn blob(mut self) -> Outcome<&'a [u8]> {
-        self.check(
-            self.composite() == Some(&Composite::Vec(Slot::NAT8)),
-            "blob",
-        )?;
+    pub fn blob(self) -> Outcome<&'a [u8]> {
+        self.fixed_elements(Primitive::Nat8, "blob")
+    }
+
+    /// Whether the receiver's type is `vec q`: where [`ValueReader::fixed_elements`] reads
+    /// what the elements one by one would.
+    pub(crate) fn is_vec_of(&self, q: Primitive) -> bool {
+        self.composite() == Some(&Composite::Vec(Slot::Primitive(q)))
+    }
+
+    /// At `vec q`, of a fixed-width number type `q`: the elements' bytes, all at once,
+    /// borrowed from the message, each as wide as `q`, least significant first. What
+    /// [`ValueReader::vec`] and the method for `q` on each would read, in one step: the
+    /// same values, counted and limited as each would be, and the same rejection at the
+    /// same byte.
+    pub(crate) fn fixed_elements(
+        mut self,
+        q: Primitive,
+        method: &'static str,
+    ) -> Outcome<&'a [u8]> {
+        let Some(width) = fixed_width(q) else {
+            return Err(self.mismatch(method));
+        };
+        self.check(self.is_vec_of(q), method)?;
         let Some(p) = self.value else {
             return Ok(None);
         };
@@ -618,8 +637,9 @@ impl<'r, 'a> ValueReader<'r, 'a> {
             self.cursor.enter()?;
             self.cursor.leave();
         }
-        if t == Slot::NAT8 {
-            return self.cursor.bytes_counted(n).map(Some);
+        // Only `q` coerces to a fixed-width `q`.
+        if t == Slot::Primitive(q) {
+            return self.cursor.elements_counted(n, width).map(Some);
         }
         // Another element type: the empty vector coerces, and no other. The first element
         // would be handed out, and fail.
@@ -1044,6 +1064,82 @@ mod tests {
         let empty = message(vec![Composite::Vec(Slot::NAT8)], r(0), |w| w.blob(&[]));
         let blob = read(&empty, &t, r(0), flat, |r| r.blob());
         assert_eq!(blob, Ok(Some(&[][..])));
+    }
+
+    /// Every prefix of `bytes`, at every limit near its size: the elements all at once,
+    /// at `vec q`, read what they do one by one, and reject at the same byte.
+    fn all_at_once_agrees(
+        bytes: &[u8],
+        q: Primitive,
+        one: fn(ValueReader<'_, '_>) -> Outcome<Vec<u8>>,
+    ) {
+        let t = table(vec![Composite::Vec(Slot::Primitive(q))]);
+        let each = |r: ValueReader<'_, '_>| r.vec(one).map(|v| v.map(|v| v.concat()));
+        for cut in 0..=bytes.len() {
+            let bytes = &bytes[..cut];
+            for values in 0..8 {
+                for received in 0..8 {
+                    for depth in 0..2 {
+                        let limits = Limits {
+                            values,
+                            received,
+                            depth,
+                            ..Limits::default()
+                        };
+                        let at_once = read(bytes, &t, r(0), limits, |r| {
+                            r.fixed_elements(q, "test").map(|b| b.map(<[u8]>::to_vec))
+                        });
+                        let one_by_one = read(bytes, &t, r(0), limits, each);
+                        assert_eq!(at_once, one_by_one, "{q:?} {cut} {limits:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fixed_widths_read_all_at_once_as_one_by_one() {
+        let nat8s = message(vec![Composite::Vec(Slot::NAT8)], r(0), |w| {
+            w.blob(&[7, 8, 9])
+        });
+        all_at_once_agrees(&nat8s, Primitive::Nat8, |r| Ok(r.nat8()?.map(|n| vec![n])));
+        let int16s = message(
+            vec![Composite::Vec(Slot::Primitive(Primitive::Int16))],
+            r(0),
+            |w| {
+                let mut v = w.vec(3)?;
+                for i in [-1, 2, 300] {
+                    v.element()?.int16(i)?;
+                }
+                v.finish()
+            },
+        );
+        let int16 = |r: ValueReader<'_, '_>| Ok(r.int16()?.map(|i| i.to_le_bytes().to_vec()));
+        all_at_once_agrees(&int16s, Primitive::Int16, int16);
+        let nat64s = message(
+            vec![Composite::Vec(Slot::Primitive(Primitive::Nat64))],
+            r(0),
+            |w| {
+                let mut v = w.vec(2)?;
+                v.element()?.nat64(u64::MAX)?;
+                v.element()?.nat64(5)?;
+                v.finish()
+            },
+        );
+        let nat64 = |r: ValueReader<'_, '_>| Ok(r.nat64()?.map(|n| n.to_le_bytes().to_vec()));
+        all_at_once_agrees(&nat64s, Primitive::Nat64, nat64);
+        // Elements of another type: they fail, at the same place.
+        all_at_once_agrees(&int16s, Primitive::Nat16, |r| {
+            Ok(r.nat16()?.map(|n| n.to_le_bytes().to_vec()))
+        });
+        all_at_once_agrees(&nat64s, Primitive::Float64, |r| {
+            Ok(r.float64()?.map(|f| f.to_le_bytes().to_vec()))
+        });
+        // And the empty vector, of any type, coerces.
+        let empty = message(vec![Composite::Vec(Slot::TEXT)], r(0), |w| {
+            w.vec(0)?.finish()
+        });
+        all_at_once_agrees(&empty, Primitive::Nat64, nat64);
     }
 
     /// A `nat`, then `extra`, read at `type R = opt R`.
