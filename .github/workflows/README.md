@@ -15,7 +15,7 @@ identifiers keep their own spelling (`didc`, `candid_ui`).
 | `candid-ui-release.yml` | Candid UI Release | |
 | `coq.yml` | Coq | removed once `lean/` covers it |
 | `crates-publish.yml` | Crates Publish | |
-| `dependencies.yml` | Dependencies | licenses, bans and sources via cargo-deny |
+| `dependencies.yml` | Dependencies | cargo-deny: licenses, bans and sources; RustSec advisories for every lockfile, also daily |
 | `didc-release.yml` | Release | generated — see below |
 | `rust-bench.yml` | Rust Bench | |
 | `rust.yml` | Rust | removed once `crates/` replaces it |
@@ -67,6 +67,10 @@ Workflows added for the rewrite (`crates`, `lean`, `conformance`) should **not**
 be required. [REWRITE.md](../../REWRITE.md) depends on work in those directories
 being allowed to be broken; making their checks gate merges would contradict it.
 Promote them individually at v1 by adding an aggregate of their own.
+
+The `advisories` jobs in `dependencies.yml` should not be required either. A
+newly published advisory turns them red without any change in the pull request,
+so requiring them would block unrelated merges until the dependency is fixed.
 
 ## `didc-release.yml` is generated
 

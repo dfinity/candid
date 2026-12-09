@@ -26,3 +26,23 @@ unused-allowed-license = "allow"
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+
+# RustSec advisories (https://rustsec.org). Vulnerabilities always fail.
+# cargo-deny's default scope for unmaintained and unsound crates, "workspace",
+# flags only direct dependencies of workspace members. The satellite
+# workspaces (tools/ui, rust/bench, rust/candid/fuzz, conformance/) use candid
+# as a path dependency, not as a member, so that default would hide everything
+# that reaches them through candid.
+[advisories]
+unmaintained = "all"
+unsound = "all"
+yanked = "deny"
+
+# Ignore an advisory only when no change in this repo can fix it, and always
+# give a `reason`, the crates still allowed to pull it in (`allow`) and an
+# absolute `expiry`, after which it fails again and has to be looked at anew.
+[[advisories.ignore]]
+id = "RUSTSEC-2021-0127"
+reason = "serde_cbor is unmaintained. tools/ui gets it only through ic-http-certification, which depends on it in every release from 3.0.0 to 4.0.1 and at the git revision tools/ui pins."
+allow = ["ic-http-certification"]
+expiry = "2027-06-30"
