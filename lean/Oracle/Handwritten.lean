@@ -843,6 +843,23 @@ def decodeLebChecks : List Vector :=
   , expectDecode "4449444c 00 01 7d 80 80 80 80 80 80 80 80 80 02" (primitives [nat])
       (some [.nat 18446744073709551616]) "decode: nat 2^64"
   , expectDecode "4449444c 00 01 7d 85" (primitives [nat]) none "decode: nat runs past the end"
+    -- Either side of 64 bits, where a receiver may read a number in place.
+  , expectDecode "4449444c 00 01 7d ff ff ff ff ff ff ff ff ff 01" (primitives [nat])
+      (some [.nat 18446744073709551615]) "decode: nat 2^64 - 1"
+  , expectDecode "4449444c 00 01 7d 80 80 80 80 80 80 80 80 80 01" (primitives [nat])
+      (some [.nat 9223372036854775808]) "decode: nat 2^63"
+  , expectDecode "4449444c 00 01 7d 85 80 80 80 80 80 80 80 80 80 80 00" (primitives [nat]) (some [.nat 5])
+      "decode: nat 5 in twelve bytes"
+  , expectDecode "4449444c 00 01 7c ff ff ff ff ff ff ff ff ff 00" (primitives [int])
+      (some [.int 9223372036854775807]) "decode: int 2^63 - 1"
+  , expectDecode "4449444c 00 01 7c 80 80 80 80 80 80 80 80 80 01" (primitives [int])
+      (some [.int 9223372036854775808]) "decode: int 2^63"
+  , expectDecode "4449444c 00 01 7c 80 80 80 80 80 80 80 80 80 7f" (primitives [int])
+      (some [.int (-9223372036854775808)]) "decode: int -2^63"
+  , expectDecode "4449444c 00 01 7c ff ff ff ff ff ff ff ff ff 7e" (primitives [int])
+      (some [.int (-9223372036854775809)]) "decode: int -2^63 - 1"
+  , expectDecode "4449444c 00 01 7c ff ff ff ff ff ff ff ff ff ff ff 7f" (primitives [int]) (some [.int (-1)])
+      "decode: int -1 in twelve bytes"
     -- Past 128 bits, which `nat` and `int` are not bounded by, though some receivers'
     -- integers are.
   , expectDecode "4449444c 00 01 7d ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff 03" (primitives [nat])

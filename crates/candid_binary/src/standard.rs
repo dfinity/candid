@@ -129,6 +129,10 @@ fixed_width! {
 
 impl Encode for u128 {
     fn encode(&self, writer: ValueWriter<'_>) -> Result<(), EncodeError> {
+        // Most numbers fit 64 bits: eight bytes, which need no trimming.
+        if let Ok(n) = u64::try_from(*self) {
+            return writer.nat(&n.to_le_bytes());
+        }
         writer.nat(&self.to_le_bytes())
     }
 }
@@ -141,6 +145,9 @@ impl Decode<'_> for u128 {
 
 impl Encode for i128 {
     fn encode(&self, writer: ValueWriter<'_>) -> Result<(), EncodeError> {
+        if let Ok(i) = i64::try_from(*self) {
+            return writer.int(&i.to_le_bytes());
+        }
         writer.int(&self.to_le_bytes())
     }
 }

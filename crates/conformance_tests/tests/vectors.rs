@@ -315,6 +315,8 @@ const NOT_SHORTEST: &[&str] = &[
     "decode: an entry's opcode with redundant continuation bytes",
     "decode: a vector length with redundant continuation bytes",
     "decode: a vector length of zero in ten bytes",
+    "decode: nat 5 in twelve bytes",
+    "decode: int -1 in twelve bytes",
     "prim.test.did: overlong typ table length",
     "prim.test.did: overlong arg length",
     "prim.test.did: nat: leb overlong #33",
