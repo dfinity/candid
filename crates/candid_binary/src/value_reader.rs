@@ -73,10 +73,7 @@ impl Natural<'_> {
 
     /// As a `u64`, if it fits.
     pub fn to_u64(&self) -> Option<u64> {
-        let bytes = self.to_le_bytes();
-        let mut wide = [0; 8];
-        wide.get_mut(..bytes.len())?.copy_from_slice(&bytes);
-        Some(u64::from_le_bytes(wide))
+        leb128::u64_of(self.leb128)
     }
 
     /// As a `u128`, if it fits.
@@ -111,11 +108,11 @@ impl Integer<'_> {
 
     /// As an `i64`, if it fits.
     pub fn to_i64(&self) -> Option<i64> {
-        let bytes = self.to_le_bytes();
-        let negative = bytes.last().is_some_and(|&b| b & 0x80 != 0);
-        let mut wide = [if negative { 0xff } else { 0 }; 8];
-        wide.get_mut(..bytes.len())?.copy_from_slice(&bytes);
-        Some(i64::from_le_bytes(wide))
+        if self.signed {
+            leb128::i64_of(self.leb128)
+        } else {
+            leb128::u64_of(self.leb128).and_then(|n| i64::try_from(n).ok())
+        }
     }
 
     /// As an `i128`, if it fits.
@@ -1140,6 +1137,110 @@ mod tests {
             w.vec(0)?.finish()
         });
         all_at_once_agrees(&empty, Primitive::Nat64, nat64);
+    }
+
+    /// `leb`, a whole number, in `groups` groups: its last group's sign, or zeros, repeated.
+    fn padded(leb: &[u8], groups: usize, signed: bool) -> Vec<u8> {
+        let last = leb[leb.len() - 1];
+        let fill = if signed && last & 0x40 != 0 { 0x7f } else { 0 };
+        let mut out = leb.to_vec();
+        while out.len() < groups {
+            let end = out.len() - 1;
+            out[end] |= 0x80;
+            out.push(fill);
+        }
+        out
+    }
+
+    #[test]
+    fn numbers_read_in_place_as_the_long_way() {
+        // The long way: the number's bytes, then whether they fit.
+        let u64_the_long_way = |n: &Natural<'_>| {
+            let bytes = n.to_le_bytes();
+            let mut wide = [0; 8];
+            wide.get_mut(..bytes.len())?.copy_from_slice(&bytes);
+            Some(u64::from_le_bytes(wide))
+        };
+        let i64_the_long_way = |i: &Integer<'_>| {
+            let bytes = i.to_le_bytes();
+            let negative = bytes.last().is_some_and(|&b| b & 0x80 != 0);
+            let mut wide = [if negative { 0xff } else { 0 }; 8];
+            wide.get_mut(..bytes.len())?.copy_from_slice(&bytes);
+            Some(i64::from_le_bytes(wide))
+        };
+        let mut shortest: Vec<(Vec<u8>, bool)> = Vec::new();
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut edges = vec![
+            0,
+            1,
+            63,
+            64,
+            127,
+            128,
+            (1 << 63) - 1,
+            1 << 63,
+            u64::MAX - 1,
+            u64::MAX,
+        ];
+        for _ in 0..200 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            edges.push(state >> (state % 64));
+        }
+        for n in edges {
+            let mut leb = Vec::new();
+            leb128::write_unsigned(&mut leb, n);
+            shortest.push((leb, false));
+            for i in [n as i64, (n as i64).wrapping_neg(), !(n as i64)] {
+                let mut leb = Vec::new();
+                leb128::write_signed(&mut leb, i);
+                shortest.push((leb, true));
+            }
+        }
+        // Just past 64 bits, either way.
+        for (le, signed) in [
+            (&[0, 0, 0, 0, 0, 0, 0, 0, 1][..], false),
+            (&[0, 0, 0, 0, 0, 0, 0, 0x80, 0][..], true),
+            (
+                &[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f, 0xff][..],
+                true,
+            ),
+        ] {
+            let mut leb = Vec::new();
+            if signed {
+                leb128::write_signed_bytes(&mut leb, le);
+            } else {
+                leb128::write_unsigned_bytes(&mut leb, le);
+            }
+            shortest.push((leb, signed));
+        }
+        let mut lebs = Vec::new();
+        for (leb, signed) in &shortest {
+            for groups in leb.len()..=15 {
+                let long = padded(leb, groups, *signed);
+                // Each group from bit 63 up with a bit flipped: wider, or not, either way.
+                for k in 9..long.len() {
+                    for bit in [0x01, 0x40] {
+                        let mut flipped = long.clone();
+                        flipped[k] ^= bit;
+                        lebs.push(flipped);
+                    }
+                }
+                lebs.push(long);
+            }
+        }
+        for leb in &lebs {
+            let natural = Natural { leb128: leb };
+            assert_eq!(natural.to_u64(), u64_the_long_way(&natural), "{leb:02x?}");
+            for signed in [false, true] {
+                let integer = Integer {
+                    leb128: leb,
+                    signed,
+                };
+                assert_eq!(integer.to_i64(), i64_the_long_way(&integer), "{leb:02x?}");
+            }
+        }
     }
 
     /// A `nat`, then `extra`, read at `type R = opt R`.

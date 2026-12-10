@@ -464,9 +464,14 @@ not yet proved.
       0.10: decoding records, variants and options takes 25 to 60% fewer instructions,
       and references 99% fewer; 1,000 small messages take 16 times fewer to write and 4
       times fewer to read, with kept types. A `vec` of fixed-size numbers is read in one
-      step, with 85 to 89% fewer instructions. Writing records and variants takes 25% to
-      3 times more, and writing a `vec` of fixed-size numbers 25% to 3.5 times more:
-      those are what to make faster next. The suite's two lists of 2,048, 4,096 levels
+      step, with 85 to 89% fewer instructions. A `Nat` or `Int` that fits 64 bits is written
+      with no allocation, as is a `u128` or `i128`, and read with no buffer besides
+      the number's own storage. Writing
+      takes more than 0.10's: records and variants 30% to 2.5 times more, `vec nat` 65%
+      more, and a `vec` of fixed-size numbers 25% to 3.5 times more. That is the
+      writer's work for each value -- its type checked against the table, and the values
+      owed counted -- in calls the compiler does not fold: what is left to make faster,
+      and a design question, not a fix. The suite's two lists of 2,048, 4,096 levels
       deep, raise `Limits::depth` to be read ([Limits](#limits)).
 
    `candid_method` and `export_service` are not in this step. They need another way to
