@@ -464,8 +464,9 @@ not yet proved.
       0.10: decoding records, variants and options takes 25 to 60% fewer instructions,
       and references 99% fewer; 1,000 small messages take 16 times fewer to write and 4
       times fewer to read, with kept types. A `vec` of fixed-size numbers is read in one
-      step, with 85 to 89% fewer instructions. A `Nat` or `Int` that fits 64 bits is read
-      and written with no allocation, and so is a `u128` or `i128` written. Writing
+      step, with 85 to 89% fewer instructions. A `Nat` or `Int` that fits 64 bits is written
+      with no allocation, as is a `u128` or `i128`, and read with no buffer besides
+      the number's own storage. Writing
       takes more than 0.10's: records and variants 30% to 2.5 times more, `vec nat` 65%
       more, and a `vec` of fixed-size numbers 25% to 3.5 times more. That is the
       writer's work for each value -- its type checked against the table, and the values
