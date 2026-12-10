@@ -16,8 +16,8 @@ crate-type = ["cdylib"]
 wasm-opt = ["-Oz", "--enable-mutable-globals"]
 
 [dependencies]
-candid = "0.10"
-candid_parser = "0.1"
+candid = { path = "../../../rust/candid", features = ["value"] }
+candid_parser = { path = "../../../rust/candid_parser" }
 pretty-hex = "0.4.1"
 hex.workspace = true
 anyhow.workspace = true

@@ -1,5 +1,25 @@
 # Changelog
 
+## 2026-12-10
+
+### Candid 0.10.42
+
+* Non-breaking changes:
+  + Replaced the unmaintained [`paste`](https://github.com/dtolnay/paste) crate ([RUSTSEC-2024-0436](https://rustsec.org/advisories/RUSTSEC-2024-0436)) with its maintained fork [`pastey`](https://github.com/as1100k/pastey). `paste` was used only inside three private `macro_rules!` helpers that name the generated `serialize_*`, `deserialize_*` and `visit_*` methods, and `pastey` expands them to the same code, so the API, behaviour and wire format are unchanged. Crates that depend on candid no longer pull in `paste` through it.
+  + Requires `anyhow` 1.0.103 or later ([RUSTSEC-2026-0190](https://rustsec.org/advisories/RUSTSEC-2026-0190)). `Error::Custom` holds `anyhow::Error` values with context attached, and calling `downcast_mut` on such a value is unsound in earlier `anyhow` versions.
+
+### candid_parser 0.4.4
+
+* Requires `candid` 0.10.42, so it no longer pulls in `paste`, and `anyhow` 1.0.103 or later ([RUSTSEC-2026-0190](https://rustsec.org/advisories/RUSTSEC-2026-0190)): its `Error::Custom` also holds `anyhow::Error` values with context attached.
+
+## 2026-12-01
+
+### candid_parser 0.4.3
+
+* Bug fixes:
+  + The Rust binding no longer lets Candid text close the raw string literals it is emitted into. Two places wrote Candid source between a fixed `r#"` and `"#`: the test generated for a `use_type` override (the Candid source of the overridden type) and the `__SERVICE` metadata of the `stub` target. A raw string ignores backslash escapes, so the pretty-printer's `\"` did not protect a quoted name: a field label or method name containing `"#` ended the literal and the rest of the name was compiled as Rust. A `.did` file could therefore inject code into the generated `use_type` test, which ran when the bindings' tests were run. Both literals now use a delimiter with one more `#` than any run following a `"` in the content, or an escaped string when that would exceed the 255 `#`s Rust allows. Output is byte-identical when the content has no `"#`, so no existing goldenfile changed.
+  + The `stub` target's `__SERVICE` metadata is now an escaped byte string (`b"…"`) when the service's Candid source contains non-ASCII text, which a raw byte string cannot hold; such output previously did not compile.
+
 ## 2026-11-18
 
 ### Candid 0.10.41

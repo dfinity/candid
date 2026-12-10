@@ -893,7 +893,7 @@ fn exact_primitive_type(expect: &Type, wire: &Type) -> Option<PrimitiveType> {
 
 macro_rules! primitive_impl {
     ($ty:ident, $type:expr, $fast:expr, $cost:literal, $($value:tt)*) => {
-        paste::item! {
+        pastey::paste! {
             fn [<deserialize_ $ty>]<V>(self, visitor: V) -> Result<V::Value>
             where V: Visitor<'de> {
                 if self.primitive_vec_fast_path == Some($fast) {
