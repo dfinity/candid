@@ -477,7 +477,7 @@ type DResult<E> = std::result::Result<IDLValue, E>;
 
 macro_rules! visit_prim {
     ($name:ident, $ty:ty) => {
-        paste::item! {
+        pastey::paste! {
             fn [<visit_ $ty>]<E>(self, value: $ty) -> DResult<E> {
                 Ok(IDLValue::$name(value))
             }

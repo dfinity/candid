@@ -571,19 +571,10 @@ mod tests {
         inner: Nat,
     }
 
-    #[ignore]
-    #[test]
-    fn test_serde_with_bincode() {
-        // This ignored/failed test shows that bincode isn't supported.
-        let test_struct = TestStruct {
-            inner: Nat::from(1000u64),
-        };
-        let serialized = bincode::serialize(&test_struct).unwrap();
-        // panicked at 'called `Result::unwrap()` on an `Err` value: DeserializeAnyNotSupported'
-        let deserialized = bincode::deserialize(&serialized).unwrap();
-        assert_eq!(test_struct, deserialized);
-    }
-
+    // `Nat`'s `Deserialize` impl calls `deserialize_any`, so it needs a
+    // self-describing format such as JSON or CBOR (tested below). Formats that
+    // are not self-describing cannot implement it: bincode fails with
+    // `DeserializeAnyNotSupported`, postcard with `WontImplement`.
     #[test]
     fn test_serde_with_json() {
         let test_struct = TestStruct {
@@ -610,15 +601,15 @@ mod tests {
         let test_struct = TestStruct {
             inner: Nat::from(1000u64),
         };
-        let serialized = serde_cbor::to_vec(&test_struct).unwrap();
-        let deserialized = serde_cbor::from_slice(&serialized).unwrap();
+        let serialized = serde_cbor_2::to_vec(&test_struct).unwrap();
+        let deserialized = serde_cbor_2::from_slice(&serialized).unwrap();
         assert_eq!(test_struct, deserialized);
 
         let test_struct = TestStruct {
             inner: Nat::parse(b"60000000000000000").unwrap(),
         };
-        let serialized = serde_cbor::to_vec(&test_struct).unwrap();
-        let deserialized = serde_cbor::from_slice(&serialized).unwrap();
+        let serialized = serde_cbor_2::to_vec(&test_struct).unwrap();
+        let deserialized = serde_cbor_2::from_slice(&serialized).unwrap();
         assert_eq!(test_struct, deserialized);
     }
 }

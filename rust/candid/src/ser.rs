@@ -115,7 +115,7 @@ impl ValueSerializer {
 
 macro_rules! serialize_num {
     ($name:ident, $ty:ty, $($method:tt)*) => {
-        paste::item! {
+        pastey::paste! {
             fn [<serialize_ $name>](self, v: $ty) -> Result<()> {
                 self.value.$($method)*(v)?;
                 Ok(())

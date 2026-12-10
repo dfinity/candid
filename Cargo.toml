@@ -19,7 +19,10 @@ num-traits = "0.2"
 pretty = "0.12"
 serde = { version = "1.0", features = ["derive"] }
 thiserror = "1.0"
-anyhow = "1.0"
+# candid and candid_parser hand out `anyhow::Error`s with context attached
+# (`Error::Custom`); `downcast_mut` on those is unsound before 1.0.103
+# (RUSTSEC-2026-0190).
+anyhow = "1.0.103"
 rand = "0.8"
 arbitrary = "1.3"
 console = "0.15"
