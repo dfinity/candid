@@ -11,6 +11,14 @@ on:
       - '**/Cargo.lock'
       - 'deny.toml'
       - '.github/workflows/dependencies.yml'
+  # RustSec advisories are published independently of any change here, so
+  # look for new ones every day as well.
+  schedule:
+    - cron: '17 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -24,7 +32,32 @@ jobs:
       # cargo-deny only reads the dependency graph; dropping the pin avoids
       # installing a toolchain and the wasm32 target it would pull in.
       - run: rm rust-toolchain.toml
-      - uses: EmbarkStudios/cargo-deny-action@3fd3802e88374d3fe9159b834c7714ec57d6c979 # v2.0.15
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
-          # advisories are not covered here — candid has no RUSTSEC scanning yet
           command: check bans licenses sources
+
+  # RustSec advisories for every lockfile in the repository, each its own
+  # workspace. cargo-deny finds the root deny.toml by walking up from each
+  # manifest, so all of them share its [advisories] policy.
+  advisories:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        manifest-path:
+          - Cargo.toml
+          - crates/Cargo.toml
+          - tools/ui/Cargo.toml
+          - rust/bench/Cargo.toml
+          - rust/candid/fuzz/Cargo.toml
+          - conformance/runners/candid-0.10/Cargo.toml
+          - conformance/tools/test-did/Cargo.toml
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - run: rm rust-toolchain.toml
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          manifest-path: ${{ matrix.manifest-path }}
+          # `--locked` also fails a lockfile that has fallen behind its manifests.
+          arguments: --all-features --locked
+          command: check advisories
