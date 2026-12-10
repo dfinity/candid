@@ -47,6 +47,7 @@ jobs:
         manifest-path:
           - Cargo.toml
           - crates/Cargo.toml
+          - crates/bench/Cargo.toml
           - tools/ui/Cargo.toml
           - rust/bench/Cargo.toml
           - rust/candid/fuzz/Cargo.toml
