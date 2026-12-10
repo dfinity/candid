@@ -609,8 +609,8 @@ easy to miss:
   `Vec<u8>` cannot silently become a `vec nat8` of individually encoded elements.
 - **Foreign-format impls for leaf types are a separate question from the data
   model, and the answer is "optional feature, off by default."** `Nat`, `Int` and
-  `Reserved` implement `Serialize`/`Deserialize` today and are tested through JSON,
-  CBOR and bincode ([number.rs:576](../rust/candid/src/types/number.rs#L576)) —
+  `Reserved` implement `Serialize`/`Deserialize` today and are tested through JSON
+  and CBOR ([number.rs:574](../rust/candid/src/types/number.rs#L574)) —
   people do put a `candid::Nat` inside a `serde_json` struct.
   [`ic_principal`](../rust/ic_principal/Cargo.toml) already ships exactly the right
   shape for this: an optional `serde` feature, nothing in the default build. A
