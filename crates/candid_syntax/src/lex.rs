@@ -561,6 +561,8 @@ impl<'a> Lexer<'a> {
                 any = true;
                 underscore = false;
             } else {
+                // Past the whole character, so that the span ends on a character boundary.
+                self.position += self.char_at(self.position - 1).len_utf8() - 1;
                 return Err(self.error(at, Rejection::MalformedEscape));
             }
         }
@@ -701,6 +703,31 @@ mod tests {
                 TokenKind::Identifier("query")
             ]
         );
+    }
+
+    /// A span is sliced out of the text to show it, so it must start and end on character
+    /// boundaries, whatever character the error is at.
+    #[test]
+    fn error_spans_are_on_character_boundaries() {
+        for text in [
+            "\"\\u{é}\"",
+            "\"\\u{4é}\"",
+            "\"\\u{4_é}\"",
+            "\"\\ué\"",
+            "\"\\é\"",
+            "\"\\fé\"",
+            "\"é",
+            "/* é",
+            "-é",
+            "é",
+            "a\u{1F600}",
+        ] {
+            let span = lex(text).unwrap_err().span();
+            assert!(
+                text.is_char_boundary(span.start) && text.is_char_boundary(span.end),
+                "{text:?}: {span:?}"
+            );
+        }
     }
 
     #[test]
