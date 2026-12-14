@@ -155,10 +155,12 @@ fn where_errors_point() {
         "func () -> (nat) oneway"
     );
     assert_eq!(spanned("type F = func () -> (); service : F"), "F");
+    // A method that is not a function: at the method's type.
     assert_eq!(
         spanned("type S = service { m : T }; type T = opt nat;"),
-        "service { m : T }"
+        "T"
     );
+    assert_eq!(spanned("type T = nat; service : { m : T }"), "T");
     assert_eq!(spanned("type A = nat; /* x"), "/* x");
     // `opt` starts a type, which `:` cannot continue.
     assert_eq!(spanned("type A = record { opt : nat };"), ":");
@@ -309,6 +311,32 @@ mod imports {
         assert_eq!(e.rejection(), &Rejection::CannotImport("b.did".into()));
         assert_eq!(e.path(), Some("a.did"));
         assert_eq!(e.span(), Span::new(7, 14));
+
+        // A merged method that is not a function: at the method, where it is declared.
+        let fs = files(&[
+            ("main.did", "import service \"a.did\";"),
+            ("a.did", "type T = nat; service : { m : T }"),
+        ]);
+        let e = read_description_file("main.did", &fs, &Limits::default()).unwrap_err();
+        assert_eq!(
+            e.rejection(),
+            &Rejection::Malformed(candid_types::Malformation::MethodNotFunction("m".into()))
+        );
+        assert_eq!(e.path(), Some("a.did"));
+        assert_eq!(&fs["a.did"][e.span().start..e.span().end], "T");
+
+        // An error before the description being read is read: in it, at its start.
+        let e = read_description_file("./missing.did", &fs, &Limits::default()).unwrap_err();
+        assert_eq!(
+            e.rejection(),
+            &Rejection::CannotImport("missing.did".into())
+        );
+        assert_eq!(e.path(), Some("missing.did"));
+        assert_eq!(e.span(), Span::default());
+        let e = read_description_file("main.did", &fs, &Limits::default().with_descriptions(0))
+            .unwrap_err();
+        assert_eq!(e.rejection(), &Rejection::TooManyDescriptions);
+        assert_eq!(e.path(), Some("main.did"));
 
         // Text given to `read_description` has no path.
         let e = read_description("import \"a.did\";", &Limits::default()).unwrap_err();

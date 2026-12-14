@@ -339,14 +339,11 @@ fn read_did(
     let mut map = BTreeMap::new();
     for file in files.as_array().ok_or("files")? {
         let file = file.as_array().ok_or("a file")?;
-        let path = file[0].as_str().ok_or("a path")?;
-        agree(candid_syntax::normalize(path) == path, || {
-            format!("{path:?} is not in normal form")
-        })?;
-        map.insert(
-            path.to_string(),
-            file[1].as_str().ok_or("a text")?.to_string(),
-        );
+        // Keyed by normal form, as the model's `loadAll` keys them, the first of two keys
+        // with one normal form found, as its `lookup` finds it.
+        let path = candid_syntax::normalize(file[0].as_str().ok_or("a path")?);
+        let contents = file[1].as_str().ok_or("a text")?.to_string();
+        map.entry(path).or_insert(contents);
     }
     // The description being read is `main.did`, whatever `files` has there.
     map.insert("main.did".to_string(), text.to_string());

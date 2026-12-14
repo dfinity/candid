@@ -114,16 +114,17 @@ pub(crate) struct Sources {
     /// The offset the next text starts at: one past the end of the last, so that the end
     /// of one text, where "end of input" is, is not the start of the next.
     next: usize,
-    /// Whether the first text is the one given to `read_description`, which has no path.
-    first_has_path: bool,
+    /// The path of the description being read, which an error is in until its text is
+    /// read: `None` for text given to `read_description`, which has no path.
+    root: Option<String>,
 }
 
 impl Sources {
-    pub(crate) fn new(first_has_path: bool) -> Self {
+    pub(crate) fn new(root: Option<&str>) -> Self {
         Sources {
             texts: Vec::new(),
             next: 0,
-            first_has_path,
+            root: root.map(normalize),
         }
     }
 
@@ -142,10 +143,14 @@ impl Sources {
         match i.checked_sub(1) {
             Some(i) => {
                 let (path, base) = &self.texts[i];
-                let path = (i > 0 || self.first_has_path).then(|| path.clone());
+                let path = if i == 0 {
+                    self.root.clone()
+                } else {
+                    Some(path.clone())
+                };
                 e.located(path, *base)
             }
-            None => e,
+            None => e.located(self.root.clone(), 0),
         }
     }
 }

@@ -99,7 +99,7 @@ impl Limits {
 pub fn read_description(text: &str, limits: &Limits) -> Result<Interface, ReadError> {
     const LOCATION: &str = "main.did";
     let files = |path: &str| (path == LOCATION).then(|| text.to_owned());
-    let mut sources = import::Sources::new(false);
+    let mut sources = import::Sources::new(None);
     import::read(&files, LOCATION, limits, &mut sources).map_err(|e| sources.locate(e))
 }
 
@@ -115,7 +115,7 @@ pub fn read_description_file(
     files: &impl Files,
     limits: &Limits,
 ) -> Result<Interface, ReadError> {
-    let mut sources = import::Sources::new(true);
+    let mut sources = import::Sources::new(Some(path));
     import::read(files, path, limits, &mut sources).map_err(|e| sources.locate(e))
 }
 
