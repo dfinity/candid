@@ -209,6 +209,11 @@ fn messages() {
         (2, 16)
     );
     assert_eq!(Span::new(0, 0).line_and_column(""), (1, 1));
+    // Any offset, inside a character or past the end, without a panic.
+    assert_eq!(Span::new(1, 1).line_and_column("é"), (1, 1));
+    assert_eq!(Span::new(3, 3).line_and_column("aé"), (1, 3));
+    assert_eq!(Span::new(2, 2).line_and_column("aé"), (1, 2));
+    assert_eq!(Span::new(99, 99).line_and_column("a\nb"), (2, 2));
 }
 
 #[test]

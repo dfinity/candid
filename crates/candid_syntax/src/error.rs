@@ -22,9 +22,14 @@ impl Span {
     }
 
     /// The line and column `start` is at in `text`, each counted from 1, the column in
-    /// characters.
+    /// characters. An offset inside a character is taken as that character's start, and
+    /// one past the end as the end.
     pub fn line_and_column(&self, text: &str) -> (usize, usize) {
-        let before = &text[..self.start.min(text.len())];
+        let mut start = self.start.min(text.len());
+        while !text.is_char_boundary(start) {
+            start -= 1;
+        }
+        let before = &text[..start];
         let line = before.matches('\n').count() + 1;
         let line_start = before.rfind('\n').map_or(0, |i| i + 1);
         (line, before[line_start..].chars().count() + 1)
