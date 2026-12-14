@@ -183,13 +183,19 @@ pub enum Rejection {
     /// An import graph of more descriptions than
     /// [`Limits::descriptions`](crate::Limits::descriptions).
     TooManyDescriptions,
+    /// Descriptions whose texts together are longer than a `usize` can count: 4 GiB, on a
+    /// 32-bit target.
+    TooMuchText,
 }
 
 impl Rejection {
     /// Whether this is a limit on resources, which the spec allows an implementation to
     /// set, rather than a rejection the spec requires.
     pub fn is_resource_limit(&self) -> bool {
-        matches!(self, Rejection::TooDeep | Rejection::TooManyDescriptions)
+        matches!(
+            self,
+            Rejection::TooDeep | Rejection::TooManyDescriptions | Rejection::TooMuchText
+        )
     }
 }
 
@@ -249,6 +255,9 @@ impl fmt::Display for Rejection {
             Rejection::TooDeep => f.write_str("types nest deeper than the limit"),
             Rejection::TooManyDescriptions => {
                 f.write_str("the import graph has more descriptions than the limit")
+            }
+            Rejection::TooMuchText => {
+                f.write_str("the descriptions' texts together are longer than can be counted")
             }
         }
     }

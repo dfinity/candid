@@ -132,12 +132,14 @@ impl Sources {
         }
     }
 
-    /// Record a text, and return the offset its spans start at.
-    fn add(&mut self, path: &str, text: &str) -> usize {
+    /// Record a text of `length` bytes, and return the offset its spans start at, or
+    /// `None` if its offsets would not fit a `usize`: on a 32-bit target, texts of 4 GiB
+    /// together, which a long chain of imports can reach without holding them all.
+    fn add(&mut self, path: &str, length: usize) -> Option<usize> {
         let base = self.next;
+        self.next = base.checked_add(length)?.checked_add(1)?;
         self.texts.push((path.to_owned(), base));
-        self.next = base + text.len() + 1;
-        base
+        Some(base)
     }
 
     /// The error, in the description its span is in.
@@ -196,7 +198,9 @@ fn load_all(
                 let Some(text) = files.read(&location) else {
                     return Err(ReadError::new(at, Rejection::CannotImport(location)));
                 };
-                let base = sources.add(&location, &text);
+                let Some(base) = sources.add(&location, text.len()) else {
+                    return Err(ReadError::new(at, Rejection::TooMuchText));
+                };
                 let tokens = lex::lex(&text, base)?;
                 let description = Parser::new(tokens, base + text.len(), *limits).description()?;
                 let imports = description
@@ -523,6 +527,18 @@ mod tests {
         ] {
             assert_eq!(normalize(path), normal, "{path}");
         }
+    }
+
+    #[test]
+    fn offsets_that_do_not_fit_are_refused() {
+        let mut sources = Sources::new(None);
+        assert_eq!(sources.add("a.did", 10), Some(0));
+        assert_eq!(sources.add("b.did", 5), Some(11));
+        sources.next = usize::MAX - 5;
+        assert_eq!(sources.add("c.did", 5), None);
+        assert_eq!(sources.add("c.did", usize::MAX), None);
+        assert_eq!(sources.texts.len(), 2);
+        assert_eq!(sources.add("c.did", 4), Some(usize::MAX - 5));
     }
 
     #[test]
