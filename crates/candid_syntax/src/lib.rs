@@ -107,9 +107,9 @@ pub fn read_description(text: &str, limits: &Limits) -> Result<Interface, ReadEr
 /// (`lean/Spec/Did.md`): its interface, or why it is rejected. An error says which
 /// description it is in, by [`ReadError::path`].
 ///
-/// `path` is resolved as an import's would be, and each import against the directory of
-/// the description that contains it, so that every path [`Files`] is asked for is
-/// relative to where `files` reads from, or absolute.
+/// `path` is resolved as an import's would be -- normalized, and rejected if empty -- and
+/// each import against the directory of the description that contains it, so that every
+/// path [`Files`] is asked for is relative to where `files` reads from, or absolute.
 pub fn read_description_file(
     path: &str,
     files: &impl Files,

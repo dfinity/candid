@@ -498,6 +498,11 @@ pub(crate) fn read(
     limits: &Limits,
     sources: &mut Sources,
 ) -> Result<Interface, ReadError> {
+    // Resolved as an import's path is: an empty one names no file. One that normalizes to
+    // the empty path, such as `.`, is asked for as the model asks for it.
+    if root.is_empty() {
+        return Err(ReadError::new(Span::default(), Rejection::EmptyPath));
+    }
     let root = normalize(root);
     let all = load_all(files, &root, limits, sources)?;
     let also: Vec<&ServiceDeclaration> = all[..all.len() - 1]

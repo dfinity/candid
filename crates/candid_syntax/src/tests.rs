@@ -338,6 +338,13 @@ mod imports {
         assert_eq!(e.rejection(), &Rejection::TooManyDescriptions);
         assert_eq!(e.path(), Some("main.did"));
 
+        // An empty path names no file, as an import's does, even where `files` has one.
+        let mut with_empty = fs.clone();
+        with_empty.insert(String::new(), "type E = nat;".into());
+        let e = read_description_file("", &with_empty, &Limits::default()).unwrap_err();
+        assert_eq!(e.rejection(), &Rejection::EmptyPath);
+        assert_eq!(e.path(), Some(""));
+
         // Text given to `read_description` has no path.
         let e = read_description("import \"a.did\";", &Limits::default()).unwrap_err();
         assert_eq!(e.rejection(), &Rejection::CannotImport("a.did".into()));
