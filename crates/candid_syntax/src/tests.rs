@@ -265,19 +265,12 @@ mod imports {
         let text = &fs["sub/a.did"];
         assert_eq!(&text[e.span().start..e.span().end], "x");
         assert_eq!(e.span(), Span::new(27, 28));
+        let Rejection::DuplicateField(id) = e.rejection() else {
+            unreachable!()
+        };
         assert_eq!(
             alloc::format!("{e}"),
-            alloc::format!(
-                "sub/a.did: at byte 27: field id {} occurs twice",
-                e.span().start - 27 + 120
-            )
-            .replace(
-                &alloc::format!("{}", 120),
-                &match e.rejection() {
-                    Rejection::DuplicateField(id) => alloc::format!("{id}"),
-                    _ => unreachable!(),
-                }
-            )
+            alloc::format!("sub/a.did: at byte 27: field id {id} occurs twice")
         );
 
         // An error in the description being read, after expansion mixes in the
@@ -364,6 +357,18 @@ mod imports {
         assert_eq!(e.rejection(), &Rejection::TooManyDescriptions);
         assert!(e.rejection().is_resource_limit());
         assert_eq!(e.path(), Some(alloc::format!("f{}.did", n - 1).as_str()));
+
+        // The description past the limit is not read at all.
+        use core::cell::Cell;
+        let reads = Cell::new(0);
+        let reader = |path: &str| {
+            reads.set(reads.get() + 1);
+            fs.get(path).cloned()
+        };
+        let e = read_description_file("f0.did", &reader, &Limits::default().with_descriptions(3))
+            .unwrap_err();
+        assert_eq!(e.rejection(), &Rejection::TooManyDescriptions);
+        assert_eq!(reads.get(), 3);
     }
 
     #[test]

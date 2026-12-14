@@ -12,6 +12,11 @@ use crate::import::Files;
 /// description from an untrusted source names files to read (`lean/Spec/Did.md`, Section
 /// 8), and this keeps them to the directory given.
 ///
+/// The check is of the path, and the file is opened after it: what it guards against is
+/// the paths a description names, not a change to the file system in between. A root
+/// that someone else can write to, who could swap a symbolic link in at that moment, is
+/// not confined by it.
+///
 /// To read a description that imports from its parent directory, as `../shared/a.did`
 /// does, give the parent, and the description's path in it.
 #[derive(Clone, Debug)]

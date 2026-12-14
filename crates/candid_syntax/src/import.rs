@@ -180,12 +180,13 @@ fn load_all(
                 return Err(ReadError::new(at, Rejection::ImportCycle(location)));
             }
             if !loaded.contains(&location) {
-                let Some(text) = files.read(&location) else {
-                    return Err(ReadError::new(at, Rejection::CannotImport(location)));
-                };
+                // Before the read: the limit bounds what is read, not only what is parsed.
                 if sources.texts.len() >= limits.descriptions {
                     return Err(ReadError::new(at, Rejection::TooManyDescriptions));
                 }
+                let Some(text) = files.read(&location) else {
+                    return Err(ReadError::new(at, Rejection::CannotImport(location)));
+                };
                 let base = sources.add(&location, &text);
                 let tokens = lex::lex(&text, base)?;
                 let description = Parser::new(tokens, base + text.len(), *limits).description()?;
@@ -255,13 +256,19 @@ impl Reachable {
         self.bits[from * self.words + to / 64] & (1 << (to % 64)) != 0
     }
 
-    /// Every description `from` reaches, in the order of `all`.
+    /// Every description `from` reaches, in the order of `all`: set bits only, each found
+    /// in one step.
     fn reached(&self, from: usize) -> impl Iterator<Item = usize> + '_ {
         let row = &self.bits[from * self.words..(from + 1) * self.words];
         row.iter().enumerate().flat_map(|(w, &word)| {
-            (0..64)
-                .filter(move |b| word & (1 << b) != 0)
-                .map(move |b| w * 64 + b)
+            let mut rest = word;
+            core::iter::from_fn(move || {
+                (rest != 0).then(|| {
+                    let b = rest.trailing_zeros() as usize;
+                    rest &= rest - 1;
+                    w * 64 + b
+                })
+            })
         })
     }
 }
