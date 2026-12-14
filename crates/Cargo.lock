@@ -38,6 +38,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "candid_syntax"
+version = "0.0.0"
+dependencies = [
+ "candid_types",
+]
+
+[[package]]
 name = "candid_types"
 version = "0.0.0"
 
@@ -58,6 +65,7 @@ version = "0.0.0"
 dependencies = [
  "candid",
  "candid_binary",
+ "candid_syntax",
  "candid_types",
  "candid_value",
  "serde_json",

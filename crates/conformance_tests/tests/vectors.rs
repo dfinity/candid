@@ -19,6 +19,10 @@
 //!   `to`, and a `decode` or `parse` vector's expected values at its types. Where a
 //!   `decode` vector's types are its message's own header and nothing in it was coerced,
 //!   the values must give back the message's bytes (`crates/README.md`, "Order of work").
+//! - `candid_syntax` reads every `did` vector without imports: a rejected description must
+//!   be rejected, not for a resource limit, and an accepted one must give an interface that
+//!   agrees with the vector's -- the same names, each denoting an equivalent type, and the
+//!   same form of service declaration (`lean/Spec/Did.md`, Section 7).
 //!
 //! Like a runner, this reads strictly: an unknown key, kind or name is an error, never
 //! skipped.
@@ -107,6 +111,8 @@ fn conformance_vectors() {
         "decode (not in shortest form)",
         "coerce (values written, and read at to, alone and in context)",
         "parse (values written)",
+        "did (rejected)",
+        "did (interface)",
     ] {
         assert!(
             asked.get(kind).copied().unwrap_or(0) > 0,
@@ -283,8 +289,21 @@ fn ask(vector: &Value, rust: &mut Rust) -> Result<&'static str, String> {
                 &["id", "kind", "text", "expect"]
             };
             let v = obj(vector, keys);
+            let text = v["text"].as_str().ok_or("text")?;
             if v["expect"] == "reject" {
-                return Ok("did (types only)");
+                if v.get("files").is_some() {
+                    return Ok("did (imports, not yet read)");
+                }
+                return match candid_syntax::read_description(
+                    text,
+                    &candid_syntax::Limits::default(),
+                ) {
+                    Ok(_) => Err("the description is read".to_string()),
+                    Err(e) if e.rejection().is_resource_limit() => {
+                        Err(format!("rejected for a resource limit: {e}"))
+                    }
+                    Err(_) => Ok("did (rejected)"),
+                };
             }
             let expect = obj(&v["expect"], &["interface"]);
             let iface = obj(&expect["interface"], &["table", "types", "service"]);
@@ -300,9 +319,82 @@ fn ask(vector: &Value, rust: &mut Rust) -> Result<&'static str, String> {
                 }
             }
             well_formed_types(&iface["table"], roots.into_iter())?;
-            Ok("did (types only)")
+            if v.get("files").is_some() {
+                return Ok("did (imports, not yet read)");
+            }
+            let interface =
+                candid_syntax::read_description(text, &candid_syntax::Limits::default())
+                    .map_err(|e| format!("the description is rejected: {e}"))?;
+            same_interface(&interface, iface)?;
+            Ok("did (interface)")
         }
         other => Err(format!("unknown kind {other:?}")),
+    }
+}
+
+/// `interface` agrees with the vector's (`lean/Spec/Did.md`, Section 7): the same names,
+/// in the same order, each denoting an equivalent type, and service declarations of the
+/// same form with equivalent types.
+fn same_interface(interface: &candid_syntax::Interface, expected: &Json) -> Result<(), String> {
+    let table = read_table(&expected["table"])?.check().unwrap();
+    let equivalent = |ours: Slot, theirs: &Value| -> Result<bool, String> {
+        let theirs = table
+            .root(read_slot(theirs)?)
+            .ok_or("a root does not resolve")?;
+        let ours = interface
+            .table()
+            .root(ours)
+            .ok_or("our root does not resolve")?;
+        Ok(candid_types::is_equivalent(ours, theirs))
+    };
+    let types = expected["types"].as_array().ok_or("types")?;
+    agree(interface.types().len() == types.len(), || {
+        format!(
+            "{} names defined, not {}",
+            interface.types().len(),
+            types.len()
+        )
+    })?;
+    for ((name, root), pair) in interface.types().zip(types) {
+        let pair = pair.as_array().ok_or("type pair")?;
+        agree(name == pair[0], || {
+            format!("{name} is defined where {} is", pair[0])
+        })?;
+        agree(equivalent(root.slot(), &pair[1])?, || {
+            format!("{name} denotes another type")
+        })?;
+    }
+    match (interface.service(), &expected["service"]) {
+        (None, Value::Null) => Ok(()),
+        (Some(ours), theirs @ Value::Object(_)) => {
+            let theirs = obj(theirs, &["init", "type"]);
+            agree(equivalent(ours.service(), &theirs["type"])?, || {
+                "the service is another type".to_string()
+            })?;
+            match (ours, &theirs["init"]) {
+                (candid_syntax::ServiceDeclaration::Service(_), Value::Null) => Ok(()),
+                (
+                    candid_syntax::ServiceDeclaration::Constructor { arguments, .. },
+                    Value::Array(init),
+                ) => {
+                    agree(arguments.len() == init.len(), || {
+                        format!(
+                            "{} initialization arguments, not {}",
+                            arguments.len(),
+                            init.len()
+                        )
+                    })?;
+                    for (ours, theirs) in arguments.iter().zip(init) {
+                        agree(equivalent(*ours, theirs)?, || {
+                            "an initialization argument is another type".to_string()
+                        })?;
+                    }
+                    Ok(())
+                }
+                _ => Err("a service where a constructor is, or the other way".to_string()),
+            }
+        }
+        (ours, theirs) => Err(format!("service declaration {ours:?}, not {theirs}")),
     }
 }
 
