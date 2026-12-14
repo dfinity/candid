@@ -13,7 +13,9 @@ written down and citable rather than undocumented.
 **Status:** in progress. The Lean model, the conformance vectors and the spec drafts
 exist on the `rewrite` branch, and so do the first crates: `candid_types`, with
 subtyping; `candid_binary`, which writes messages and reads them at the receiver's
-types, held to the Lean model on random messages; and `candid_value`. **Author:**
+types, held to the Lean model on random messages; `candid_value`; the facade, `candid`,
+with `#[derive(CandidType)]` from `candid_derive`; and the start of `candid_syntax`,
+which reads `.did` descriptions. **Author:**
 @lwshang.
 
 ---

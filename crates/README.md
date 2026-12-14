@@ -480,6 +480,47 @@ not yet proved.
 6. `candid_syntax`: one lexer; `.did` descriptions, with imports and type checking; and
    values as text, parsed and printed. Checked by the `did` and `parse` vectors, which
    the model writes already, `test/*.test.did`'s among them.
+
+   A transcription of `lean/Candid/Text/` and `lean/Candid/Did/`, module by module:
+   `lex` (`Text/Lex.lean`), the syntax of types (`Text/Parse.lean`), descriptions
+   (`Did/Parse.lean`), imports (`Did/Import.lean`), the interface (`Did/Check.lean` and
+   `Text/Flatten.lean`), and values (`Text/Parse.lean` and `Text/Elaborate.lean`). The
+   syntax trees are private; what is public is what they mean -- an `Interface`, the
+   type each name denotes and the service's, in one `TypeTable` -- and the errors, each
+   with the span of text it is about. Field names are not in the `Interface`, which has
+   field ids, as `Composite` does; `candid_bindgen` will need them, and how it gets them
+   is decided there. `TypeEnv` is the name-keyed environment of definitions, as reserved
+   below. Each its own PR:
+
+   1. Descriptions without imports. Checked by every `did` vector that has no `files`.
+   2. Imports, read through a trait the caller implements, so that the tests read a
+      vector's `files` from memory, and a tool reads from disk, confined to a directory.
+      `Limits` bounds how many descriptions an import graph has, and how deep it is.
+      Checked by the `did` vectors with `files`.
+   3. Values as text: parsing, and elaboration at the receiver's types into a
+      `candid_value::Value`. Checked by every `parse` vector. Then inference: the types
+      of text read without any, which `didc` needs and the spec leaves out
+      (`lean/Spec/TextValues.md`, Section 1.1). It gives types, and the text is then
+      elaborated at them as at any others, so there is one way to read a value.
+   4. Printing values as text, and types and interfaces as descriptions. Checked by
+      reading back: every value of a `parse`, `decode` or `coerce` vector, printed, reads
+      back as itself at its type, but a NaN, which no literal denotes
+      (`lean/Spec/TextValues.md`, Appendix B.3); and every interface of a `did` vector,
+      printed, reads back as an equivalent one.
+   5. `bench/` reads `rust/bench`'s `.did` text.
+
+   As built so far: descriptions without imports, which reject an import as a file that
+   cannot be read -- the right answer when there are no files to read. The lexer is a
+   loop over the bytes, and keeps a number's digits rather than its value, so that a
+   long literal costs nothing until something needs its value. The parser is recursive
+   descent, as Lean's is, bounded by `Limits::depth`: on x86-64 a level of `func` takes
+   about 1,150 bytes of stack, the most, so the default of 256 takes under 300 KiB.
+   Productivity marks each name as its chain is followed, so a chain of 100,000 names is
+   checked in linear time, where following each afresh, as Lean does with fuel, is
+   quadratic (`lean/Spec/Did.md`, Section 8). Errors come in the model's order: repeated
+   names, primitive names, each name's chain in the order defined, names inside
+   composite types, then well-formedness, whose error points at the definition of the
+   malformed entry.
 7. A service's interface from Rust source, replacing `candid_method` and
    `export_service`: the design note, then the macro. Needs steps 5 and 6.
 8. `candid_bindgen`.
