@@ -21,6 +21,37 @@ whole that contains it.
 that is not a function and a `oneway` function with results, in every entry, whether a
 root refers to it or not. Every definition is in the table, so every definition is
 checked.
+**Valid on its own** (Section 5.3): each import that declares a service must not be
+rejected when read as the description being read. `checkDescriptionInByReading` does
+that as written, and `checkDescriptionIn` does not read any import again. Once the
+expansion of `src` is accepted, everything an import's own reading would check has been
+checked, except its own service declaration, which the expansion discards:
+
+- its expansion's definitions are among those of `src`'s, with the same names, which
+  denote the same types: a chain of names in it stays in it, since each description is
+  self-contained, and no name is defined twice in `src`'s, so `lookup` finds the same
+  definition. They are self-contained, productive, and well-formed there, so here too;
+- every `import service` in the graph, and the methods each description provides, are
+  checked by `expandLoaded` for every description it loads, not only `src`: so each
+  service declaration of an import resolves to a service type, and the methods each
+  merges have distinct names;
+- what is left is the import's own declaration, as its reading would flatten it: its
+  initialization arguments, and its service, or, if it merges methods by
+  `import service`, the methods of the declarations it merges. Each of those is itself
+  the declaration of an import, or its methods are, and the methods' types are the same
+  type expressions in either reading.
+
+So `checkDescriptionWith` flattens each import's own service declaration beside the
+types of `src`'s expansion and checks the table, once.
+
+The claim, stated here and checked by `lake exe oracle` over every `did` vector
+(`Oracle/Vector.lean`, `onItsOwnDisagreement`), not yet proved:
+
+    theorem checkDescriptionIn_eq (files : Files) (src : String) :
+        (checkDescriptionIn files src).toOption =
+          (checkDescriptionInByReading files src).toOption
+
+The same answer, not the same error: a rejection's message may differ.
 -/
 
 import Candid.Did.Import
@@ -68,7 +99,14 @@ def fillEntries (env : String → Option Slot) : List (Nat × TypeExpression) �
     | none => throw "unreachable: flattening a composite pushed nothing"
     fillEntries env rest
 
-def checkDescription (d : Description) : Except String Interface := do
+/-- The meaning of a description without imports, with the service declarations in
+`also` checked to be well-formed in its environment too: those of the descriptions it was
+expanded from, each of which must be valid on its own (Section 5.3; see
+`checkDescriptionIn`). Their entries are flattened after the description's own, which
+never refer to them, so the description's own are a table by themselves: that table is
+the interface's, and the whole is checked after it. -/
+def checkDescriptionWith (d : Description) (also : List ServiceDeclaration) :
+    Except String Interface := do
   let names := d.definitions.map (·.1)
   unless noDups names do throw "a type name is defined twice"
   if let some x := names.find? (primitiveOfName? · |>.isSome) then
@@ -79,15 +117,20 @@ def checkDescription (d : Description) : Except String Interface := do
   let slots ← names.mapM (resolveName d.definitions owned d.definitions.length)
   let types := names.zip slots
   let env (x : String) := types.lookup x
-  let build : FlatM (Option (Option (List Slot) × Slot)) := do
+  let build : FlatM (Option (Option (List Slot) × Slot) × Nat) := do
     set (Array.replicate owners.length (Composite.record []))
     fillEntries env ((List.range owners.length).zip (owners.map (·.2)))
-    d.service.mapM fun s => do
+    let service ← d.service.mapM fun s => do
       let init ← s.init.mapM (flattenList env)
       return (init, ← flatten env s.service)
+    let own := (← get).size
+    for s in also do
+      let _ ← s.init.mapM (flattenList env)
+      let _ ← flatten env s.service
+    return (service, own)
   let (result, entries) := build.run.run #[]
-  let service ← result
-  let some table := ({ entries } : RawTypeTable).check
+  let (service, own) ← result
+  let some table := ({ entries := entries.extract 0 own } : RawTypeTable).check
     | throw "a type is not well-formed: a method that is not a function, or a oneway function with results"
   if let some (_, s) := service then
     match s with
@@ -95,19 +138,25 @@ def checkDescription (d : Description) : Except String Interface := do
       | some (.service _) => pure ()
       | _ => throw "the service declaration is not a service type"
     | .primitive _ => throw "the service declaration is not a service type"
+  if own < entries.size && ({ entries } : RawTypeTable).check.isNone then
+    throw "an imported description is not valid on its own: its service declaration is not well-formed"
   return { table, types, service }
 
-/-- The interface of the description `src`, read at `rootLocation` with the environment
-`files` to read its imports from, or why it is rejected. Each of its imports, direct or
-indirect, must be valid on its own (Section 5.3): it is read the same way, as the
-description being read, though the expansion discards its service declaration.
+def checkDescription (d : Description) : Except String Interface := checkDescriptionWith d []
 
-The descriptions are loaded and parsed once. An import is checked again on its own only
-if it has a service declaration: one without is valid on its own once the expansion of
-`src` is. Its definitions are among those of that expansion, and use only names it or
-its imports define. The methods it merges by `import service` are checked where they are
-declared, and their names were checked to be distinct when `src` was expanded. -/
-def checkDescriptionIn (files : Files) (src : String) : Except String Interface := do
+/-- The interface of the description `src`, read at `rootLocation` with the environment
+`files` to read its imports from, or why it is rejected, by the rule of Section 5.3 as
+written: each of its imports, direct or indirect, is read again on its own, as the
+description being read, and must not be rejected, though the expansion discards its
+service declaration.
+
+The descriptions are loaded and parsed once. An import is read again only if it has a
+service declaration: one without is valid on its own once the expansion of `src` is.
+
+This is the reference for `checkDescriptionIn`, which gives the same answer in less time
+(`checkDescriptionIn_eq`, in the header). Reading each import again costs time quartic in
+the descriptions of a dense graph. -/
+def checkDescriptionInByReading (files : Files) (src : String) : Except String Interface := do
   let all ← loadAll ((rootLocation, src) :: files) rootLocation
   let i ← expandLoaded all rootLocation >>= checkDescription
   for l in all do
@@ -116,6 +165,18 @@ def checkDescriptionIn (files : Files) (src : String) : Except String Interface 
       | .ok _ => pure ()
       | .error e => throw s!"{l.location} is not valid on its own: {e}"
   return i
+
+/-- The interface of the description `src`, read at `rootLocation` with the environment
+`files` to read its imports from, or why it is rejected.
+
+Each of its imports, direct or indirect, must be valid on its own (Section 5.3). Once the
+expansion of `src` is accepted, only an import's own service declaration can make it
+invalid on its own, so each is checked, beside the expansion's types, by
+`checkDescriptionWith`, rather than read again (see the header). -/
+def checkDescriptionIn (files : Files) (src : String) : Except String Interface := do
+  let all ← loadAll ((rootLocation, src) :: files) rootLocation
+  let also := (all.filter (·.location != rootLocation)).filterMap (·.description.service)
+  expandLoaded all rootLocation >>= (checkDescriptionWith · also)
 
 /-- As `checkDescriptionIn`, `none` when the description is rejected. -/
 def readDescriptionIn (files : Files) (src : String) : Option Interface :=

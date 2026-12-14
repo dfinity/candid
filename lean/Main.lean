@@ -86,6 +86,10 @@ def selfTest : IO UInt32 := do
     if let some d := v.assertion.decodeAtDisagreement then
       IO.println s!"FAIL  {v.id}: {d}"
       problems := problems + 1
+  for v in all do
+    if let some d := v.assertion.onItsOwnDisagreement then
+      IO.println s!"FAIL  {v.id}: {d}"
+      problems := problems + 1
   let differential := Differential.cases Differential.corpusSeed Differential.corpusCount
   let violations := Differential.violations differential
   for p in violations do

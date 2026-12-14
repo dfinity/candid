@@ -213,12 +213,15 @@ pub(crate) struct FloatLiteral {
     pub(crate) exponent: i64,
 }
 
-/// The tokens of `text`.
-pub(crate) fn lex(text: &str) -> Result<Vec<Token<'_>>, ReadError> {
+/// The tokens of `text`, each span offset by `base`: several texts read together, a
+/// description and those it imports, take disjoint ranges of offsets, so that a span
+/// says which text it is in.
+pub(crate) fn lex(text: &str, base: usize) -> Result<Vec<Token<'_>>, ReadError> {
     Lexer {
         text,
         bytes: text.as_bytes(),
         position: 0,
+        base,
     }
     .tokens()
 }
@@ -227,6 +230,7 @@ struct Lexer<'a> {
     text: &'a str,
     bytes: &'a [u8],
     position: usize,
+    base: usize,
 }
 
 fn is_digit(b: u8) -> bool {
@@ -259,7 +263,10 @@ impl<'a> Lexer<'a> {
     }
 
     fn error(&self, start: usize, rejection: Rejection) -> ReadError {
-        ReadError::new(Span::new(start, self.position.max(start)), rejection)
+        ReadError::new(
+            Span::new(self.base + start, self.base + self.position.max(start)),
+            rejection,
+        )
     }
 
     /// The character at `position`, which is in the text.
@@ -327,7 +334,7 @@ impl<'a> Lexer<'a> {
             };
             tokens.push(Token {
                 kind,
-                span: Span::new(start, self.position),
+                span: Span::new(self.base + start, self.base + self.position),
             });
         }
         Ok(tokens)
@@ -575,11 +582,11 @@ mod tests {
     use alloc::vec;
 
     fn kinds(text: &str) -> Vec<TokenKind<'_>> {
-        lex(text).unwrap().into_iter().map(|t| t.kind).collect()
+        lex(text, 0).unwrap().into_iter().map(|t| t.kind).collect()
     }
 
     fn rejection(text: &str) -> Rejection {
-        lex(text).unwrap_err().rejection().clone()
+        lex(text, 0).unwrap_err().rejection().clone()
     }
 
     fn int(negative: bool, signed: bool, hexadecimal: bool, digits: &str) -> TokenKind<'static> {
@@ -722,7 +729,7 @@ mod tests {
             "é",
             "a\u{1F600}",
         ] {
-            let span = lex(text).unwrap_err().span();
+            let span = lex(text, 0).unwrap_err().span();
             assert!(
                 text.is_char_boundary(span.start) && text.is_char_boundary(span.end),
                 "{text:?}: {span:?}"
@@ -732,9 +739,9 @@ mod tests {
 
     #[test]
     fn spans() {
-        let tokens = lex("type  A").unwrap();
+        let tokens = lex("type  A", 0).unwrap();
         assert_eq!(tokens[0].span, Span::new(0, 4));
         assert_eq!(tokens[1].span, Span::new(6, 7));
-        assert_eq!(lex("x \"a\\q\"").unwrap_err().span(), Span::new(4, 6));
+        assert_eq!(lex("x \"a\\q\"", 0).unwrap_err().span(), Span::new(4, 6));
     }
 }

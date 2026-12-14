@@ -13,3 +13,7 @@ candid_types.workspace = true
 
 [lints]
 workspace = true
+
+[features]
+# `Directory`: descriptions read from the file system.
+std = []

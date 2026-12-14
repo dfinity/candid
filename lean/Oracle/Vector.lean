@@ -636,6 +636,26 @@ def Assertion.withinDisagreement : Assertion → Option String
       | none => some "the model runs out within its limit"
   | _ => none
 
+/-! ## Valid on its own
+
+`Did.checkDescriptionIn` checks that each import is valid on its own without reading it
+again, and is claimed to give the answer of `Did.checkDescriptionInByReading`, which reads
+each again as Section 5.3 has it (`checkDescriptionIn_eq`, `Candid/Did/Check.lean`). The
+claim is checked here rather than proved: the same acceptance, and interfaces that agree,
+up to equivalence. -/
+
+/-- Where the two readings of a `did` vector's description differ. -/
+def Assertion.onItsOwnDisagreement : Assertion → Option String
+  | .did text files _ =>
+    match Did.readDescriptionIn files text, (Did.checkDescriptionInByReading files text).toOption with
+    | none, none => none
+    | some _, none => some "accepted, but rejected when each import is read again on its own"
+    | none, some _ => some "rejected, but accepted when each import is read again on its own"
+    | some g, some w =>
+      (interfaceDifference g w.table { table := w.table.raw, types := w.types, service := w.service }).map
+        (s!"reading each import again on its own gives another interface: {·}")
+  | _ => none
+
 /-! ## One pass
 
 `decodeAt` (`Candid/DecodeAt.lean`) reads a message at the receiver's types in one pass,

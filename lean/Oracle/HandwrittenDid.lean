@@ -269,6 +269,15 @@ def didImportChecks : List Vector :=
                  ("c.did", "import service \"a.did\"; service : { c : () -> () }")] ++ aService)
   , rejectsDid "import service \"a.did\"; service : { n : () -> () }"
       "two merged methods with one name (5.3)" (files := aService)
+  , rejectsDid "import \"b.did\";"
+      "two merged methods with one name, in a description imported plainly (5.3)"
+      (files := [("b.did", "import service \"a.did\"; service : { n : () -> () }")] ++ aService)
+  , declares "import service \"b.did\"; import \"c.did\";" (return ([], none, ← serviceNamed ["b"]))
+      "a plain import beside import service contributes no methods (5.3)"
+      (files := [("b.did", "service : { b : () -> () }"), ("c.did", "service : { c : () -> () }")])
+  , rejectsDid "import service \"b.did\";"
+      "import service of a description whose only service is imported plainly (5.3)"
+      (files := [("b.did", "import \"a.did\";")] ++ aService)
   , declares "import service \"a.did\";"
       (do
         let s ← serviceNamed ["n"]

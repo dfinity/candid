@@ -1,5 +1,6 @@
 //! What a description means (`lean/Spec/Did.md`, Section 6): an interface. A
-//! transcription of `lean/Candid/Did/Check.lean` and `lean/Candid/Text/Flatten.lean`.
+//! transcription of `checkDescriptionWith` in `lean/Candid/Did/Check.lean`, and of
+//! `lean/Candid/Text/Flatten.lean`.
 //!
 //! **The table.** Every definition whose right-hand side is a composite type, such as
 //! `type list = opt record { head : nat; tail : list }`, owns one entry of the table,
@@ -22,10 +23,10 @@ use alloc::collections::BTreeMap;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
-use candid_types::{Composite, RawTypeTable, Root, Slot, TypeRef, TypeTable};
+use candid_types::{Composite, Malformation, RawTypeTable, Root, Slot, TypeRef, TypeTable};
 
 use crate::description::{Definition, Description};
-use crate::error::{ReadError, Rejection, Span};
+use crate::error::{ReadError, Rejection};
 use crate::parser::{TypeExpression, TypeKind, primitive_of_name};
 
 /// The meaning of a description (`lean/Spec/Did.md`, Section 6.4): the type each name
@@ -109,8 +110,14 @@ enum Resolution {
     Resolved(Slot),
 }
 
-/// The meaning of a description without imports.
-pub(crate) fn check(description: &Description) -> Result<Interface, ReadError> {
+/// The meaning of a description without imports, with the service declarations in `also`
+/// checked to be well-formed in its environment too: those of the descriptions it was
+/// expanded from, each of which must be valid on its own (`lean/Spec/Did.md`, Section
+/// 5.3). Their entries are checked, then left out of the interface's table.
+pub(crate) fn check(
+    description: &Description,
+    also: &[&crate::description::ServiceDeclaration],
+) -> Result<Interface, ReadError> {
     let definitions = &description.definitions;
     let mut index: BTreeMap<&str, usize> = BTreeMap::new();
     for (i, d) in definitions.iter().enumerate() {
@@ -197,14 +204,14 @@ pub(crate) fn check(description: &Description) -> Result<Interface, ReadError> {
     let mut flattener = Flattener {
         environment: &environment,
         entries: Vec::new(),
-        spans: Vec::new(),
+        written: Vec::new(),
     };
     flattener
         .entries
         .resize(owners.len(), Composite::Record(Vec::new()));
     flattener
-        .spans
-        .extend(owners.iter().map(|d| d.type_expression.span));
+        .written
+        .extend(owners.iter().map(|d| &d.type_expression));
     for (k, d) in owners.iter().enumerate() {
         flattener.entries[k] = flattener.composite(&d.type_expression)?;
     }
@@ -223,13 +230,38 @@ pub(crate) fn check(description: &Description) -> Result<Interface, ReadError> {
             Some((arguments, service, s.service.span))
         }
     };
-    let Flattener { entries, spans, .. } = flattener;
-    let table = RawTypeTable::from_entries(entries).check().map_err(|e| {
-        ReadError::new(
-            spans[e.entry().index()],
-            Rejection::Malformed(e.malformation().clone()),
-        )
-    })?;
+    let own = flattener.entries.len();
+    for s in also {
+        for t in s.arguments.iter().flatten() {
+            flattener.slot(t)?;
+        }
+        flattener.slot(&s.service)?;
+    }
+    let Flattener {
+        mut entries,
+        written,
+        ..
+    } = flattener;
+    // At the entry as written; for a method that is not a function, at the method's type,
+    // which a merged service has from the description that declares it.
+    let malformed = |e: candid_types::MalformedTable| {
+        let t = written[e.entry().index()];
+        let span = match (e.malformation(), &t.kind) {
+            (Malformation::MethodNotFunction(name), TypeKind::Service(methods)) => methods
+                .iter()
+                .find(|(m, _)| m == name)
+                .map_or(t.span, |(_, t)| t.span),
+            _ => t.span,
+        };
+        ReadError::new(span, Rejection::Malformed(e.malformation().clone()))
+    };
+    // The other declarations' entries come after the description's own, and refer to
+    // them, never the other way: the description's own are a table by themselves.
+    let all = (entries.len() > own).then(|| entries.clone());
+    entries.truncate(own);
+    let table = RawTypeTable::from_entries(entries)
+        .check()
+        .map_err(malformed)?;
     let service = match service {
         None => None,
         Some((arguments, service, span)) => {
@@ -246,6 +278,9 @@ pub(crate) fn check(description: &Description) -> Result<Interface, ReadError> {
             })
         }
     };
+    if let Some(all) = all {
+        RawTypeTable::from_entries(all).check().map_err(malformed)?;
+    }
     let types = definitions
         .iter()
         .map(|d| (d.name.clone(), environment.names[d.name.as_str()]))
@@ -270,15 +305,15 @@ pub(crate) struct TypeEnv<'a> {
 /// Flattening: a nested type expression, as written, into entries of a table. Each
 /// composite becomes an entry, pushed after the entries of its parts, and a name becomes
 /// the slot the environment gives it.
-struct Flattener<'e, 'a> {
+struct Flattener<'e, 'a, 't> {
     environment: &'e TypeEnv<'a>,
     entries: Vec<Composite>,
-    /// Where each entry was written, to say where a malformed one is.
-    spans: Vec<Span>,
+    /// The type expression each entry was written as, to say where a malformed one is.
+    written: Vec<&'t TypeExpression>,
 }
 
-impl Flattener<'_, '_> {
-    fn slot(&mut self, t: &TypeExpression) -> Result<Slot, ReadError> {
+impl<'t> Flattener<'_, '_, 't> {
+    fn slot(&mut self, t: &'t TypeExpression) -> Result<Slot, ReadError> {
         match &t.kind {
             TypeKind::Primitive(p) => Ok(Slot::Primitive(*p)),
             TypeKind::Name(name) => self
@@ -291,18 +326,18 @@ impl Flattener<'_, '_> {
                 let c = self.composite(t)?;
                 let r = TypeRef::new(self.entries.len());
                 self.entries.push(c);
-                self.spans.push(t.span);
+                self.written.push(t);
                 Ok(Slot::Ref(r))
             }
         }
     }
 
-    fn slots(&mut self, ts: &[TypeExpression]) -> Result<Vec<Slot>, ReadError> {
+    fn slots(&mut self, ts: &'t [TypeExpression]) -> Result<Vec<Slot>, ReadError> {
         ts.iter().map(|t| self.slot(t)).collect()
     }
 
     /// The entry a composite type expression is, its parts pushed first.
-    fn composite(&mut self, t: &TypeExpression) -> Result<Composite, ReadError> {
+    fn composite(&mut self, t: &'t TypeExpression) -> Result<Composite, ReadError> {
         Ok(match &t.kind {
             TypeKind::Opt(t) => Composite::Opt(self.slot(t)?),
             TypeKind::Vec(t) => Composite::Vec(self.slot(t)?),
