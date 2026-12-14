@@ -52,17 +52,36 @@ const _: () = assert!(core::mem::size_of::<ReadError>() == core::mem::size_of::<
 struct Rejected {
     span: Span,
     rejection: Rejection,
+    path: Option<String>,
 }
 
 impl ReadError {
     #[cold]
     pub(crate) fn new(span: Span, rejection: Rejection) -> Self {
-        ReadError(Box::new(Rejected { span, rejection }))
+        ReadError(Box::new(Rejected {
+            span,
+            rejection,
+            path: None,
+        }))
     }
 
-    /// The part of the text the problem is in.
+    /// The same error, in the description at `path`, with its span taken back by `base`:
+    /// from the offsets of all the texts read together to those of that one.
+    pub(crate) fn located(mut self, path: Option<String>, base: usize) -> Self {
+        self.0.path = path;
+        self.0.span = Span::new(self.0.span.start - base, self.0.span.end - base);
+        self
+    }
+
+    /// The part of the text the problem is in: of the description at [`ReadError::path`].
     pub fn span(&self) -> Span {
         self.0.span
+    }
+
+    /// The path of the description the problem is in, as [`Files`](crate::Files) was
+    /// asked for it. `None` for text given to [`read_description`](crate::read_description).
+    pub fn path(&self) -> Option<&str> {
+        self.0.path.as_deref()
     }
 
     /// What the problem is.
@@ -73,6 +92,9 @@ impl ReadError {
 
 impl fmt::Display for ReadError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(path) = &self.0.path {
+            write!(f, "{path}: ")?;
+        }
         write!(f, "at byte {}: {}", self.0.span.start, self.0.rejection)
     }
 }
@@ -142,19 +164,32 @@ pub enum Rejection {
     Malformed(Malformation),
     /// A service declaration whose type is not a service type.
     NotServiceType,
-    /// An import of a description that cannot be read.
+    /// An import of a description, at this path, that cannot be read.
     CannotImport(String),
+    /// An import of the empty path, which names no file.
+    EmptyPath,
+    /// An import of a description, at this path, that imports the importer, directly or
+    /// indirectly.
+    ImportCycle(String),
+    /// `import service` of a description, at this path, that provides no methods.
+    ImportedServiceWithoutMethods(String),
+    /// `import service` of a description, at this path, whose service declaration is a
+    /// constructor.
+    ImportedConstructor(String),
 
     // Resource limits (`lean/Spec/Did.md`, Section 8).
     /// Types nested deeper than [`Limits::depth`](crate::Limits::depth).
     TooDeep,
+    /// An import graph of more descriptions than
+    /// [`Limits::descriptions`](crate::Limits::descriptions).
+    TooManyDescriptions,
 }
 
 impl Rejection {
     /// Whether this is a limit on resources, which the spec allows an implementation to
     /// set, rather than a rejection the spec requires.
     pub fn is_resource_limit(&self) -> bool {
-        matches!(self, Rejection::TooDeep)
+        matches!(self, Rejection::TooDeep | Rejection::TooManyDescriptions)
     }
 }
 
@@ -196,8 +231,25 @@ impl fmt::Display for Rejection {
             Rejection::NotServiceType => {
                 f.write_str("the service declaration is not a service type")
             }
-            Rejection::CannotImport(path) => write!(f, "cannot import {path:?}"),
+            Rejection::CannotImport(path) => write!(f, "cannot read {path:?}"),
+            Rejection::EmptyPath => f.write_str("an empty import path names no file"),
+            Rejection::ImportCycle(path) => write!(f, "an import cycle through {path:?}"),
+            Rejection::ImportedServiceWithoutMethods(path) => {
+                write!(
+                    f,
+                    "{path:?} is imported as a service, and provides no methods"
+                )
+            }
+            Rejection::ImportedConstructor(path) => {
+                write!(
+                    f,
+                    "{path:?} is imported as a service, and declares a constructor"
+                )
+            }
             Rejection::TooDeep => f.write_str("types nest deeper than the limit"),
+            Rejection::TooManyDescriptions => {
+                f.write_str("the import graph has more descriptions than the limit")
+            }
         }
     }
 }

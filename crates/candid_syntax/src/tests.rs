@@ -168,14 +168,32 @@ fn where_errors_point() {
 
 #[test]
 fn which_error_comes_first() {
-    // As the model has it: repeated names, then primitive names, then each name's chain in
-    // the order defined, then the names inside composite types, then well-formedness.
+    // As the model has it: a parse error first; then expansion, which rejects a name that
+    // neither the description nor its imports define, then a service declaration that is
+    // not a service; then the check, which rejects repeated names, then primitive names,
+    // then each name's chain in the order defined, then well-formedness.
+    assert!(matches!(
+        rejection("type A = Missing; type B = record { a : nat; a : nat };"),
+        Rejection::DuplicateField(_)
+    ));
+    assert_eq!(
+        rejection("type nat = text; type A = nat; type A = Missing;"),
+        Rejection::UnboundName("Missing".into())
+    );
+    assert_eq!(
+        rejection("type A = B; type B = A; type T = nat; service : T"),
+        Rejection::NotServiceType
+    );
     assert_eq!(
         rejection("type nat = Missing; type A = nat; type A = text;"),
+        Rejection::UnboundName("Missing".into())
+    );
+    assert_eq!(
+        rejection("type nat = text; type A = nat; type A = text;"),
         Rejection::DuplicateDefinition("A".into())
     );
     assert_eq!(
-        rejection("type A = Missing; type nat = text;"),
+        rejection("type A = B; type nat = text; type B = A;"),
         Rejection::PrimitiveTypeName("nat".into())
     );
     assert_eq!(
@@ -183,18 +201,9 @@ fn which_error_comes_first() {
         Rejection::NotProductive("A".into())
     );
     assert_eq!(
-        rejection("type F = func () -> (nat) oneway; type R = record { Missing };"),
-        Rejection::UnboundName("Missing".into())
-    );
-    assert_eq!(
         rejection("type F = func () -> () query oneway; service : { m : F }"),
         Rejection::Malformed(Malformation::MultipleModes)
     );
-    // A parse error before anything is checked.
-    assert!(matches!(
-        rejection("type A = A; type B = record { a : nat; a : nat };"),
-        Rejection::DuplicateField(_)
-    ));
 }
 
 #[test]
@@ -228,4 +237,238 @@ fn blob_and_keywords_spelled_as_text() {
         panic!()
     };
     assert!(fields.iter().any(|(id, _)| *id == hash_field_name("opt")));
+}
+
+mod imports {
+    use alloc::collections::BTreeMap;
+    use alloc::string::{String, ToString};
+    use alloc::vec::Vec;
+
+    use crate::{Limits, Rejection, Span, read_description, read_description_file};
+
+    fn files(entries: &[(&str, &str)]) -> BTreeMap<String, String> {
+        entries
+            .iter()
+            .map(|(path, text)| (path.to_string(), text.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn an_error_names_the_description_it_is_in() {
+        let fs = files(&[
+            ("main.did", "import \"sub/a.did\"; type M = A;"),
+            ("sub/a.did", "type A = record { x : nat; x : text };"),
+        ]);
+        let e = read_description_file("main.did", &fs, &Limits::default()).unwrap_err();
+        assert!(matches!(e.rejection(), Rejection::DuplicateField(_)));
+        assert_eq!(e.path(), Some("sub/a.did"));
+        let text = &fs["sub/a.did"];
+        assert_eq!(&text[e.span().start..e.span().end], "x");
+        assert_eq!(e.span(), Span::new(27, 28));
+        assert_eq!(
+            alloc::format!("{e}"),
+            alloc::format!(
+                "sub/a.did: at byte 27: field id {} occurs twice",
+                e.span().start - 27 + 120
+            )
+            .replace(
+                &alloc::format!("{}", 120),
+                &match e.rejection() {
+                    Rejection::DuplicateField(id) => alloc::format!("{id}"),
+                    _ => unreachable!(),
+                }
+            )
+        );
+
+        // An error in the description being read, after expansion mixes in the
+        // definitions of another: the path and span are the root's.
+        let fs = files(&[
+            (
+                "main.did",
+                "import \"a.did\"; type M = record { A; Missing };",
+            ),
+            ("a.did", "type A = nat;"),
+        ]);
+        let e = read_description_file("main.did", &fs, &Limits::default()).unwrap_err();
+        assert_eq!(e.rejection(), &Rejection::UnboundName("Missing".into()));
+        assert_eq!(e.path(), Some("main.did"));
+        assert_eq!(&fs["main.did"][e.span().start..e.span().end], "Missing");
+
+        // A malformed entry from an imported definition, found by the check of the
+        // expansion.
+        let fs = files(&[
+            ("main.did", "import \"a.did\"; type M = nat;"),
+            ("a.did", "type F = func () -> (nat) oneway;"),
+        ]);
+        let e = read_description_file("main.did", &fs, &Limits::default()).unwrap_err();
+        assert_eq!(e.path(), Some("a.did"));
+        assert_eq!(
+            &fs["a.did"][e.span().start..e.span().end],
+            "func () -> (nat) oneway"
+        );
+
+        // An import that cannot be read: at the import, in the importer.
+        let fs = files(&[
+            ("main.did", "import \"a.did\";"),
+            ("a.did", "import \"b.did\";"),
+        ]);
+        let e = read_description_file("main.did", &fs, &Limits::default()).unwrap_err();
+        assert_eq!(e.rejection(), &Rejection::CannotImport("b.did".into()));
+        assert_eq!(e.path(), Some("a.did"));
+        assert_eq!(e.span(), Span::new(7, 14));
+
+        // Text given to `read_description` has no path.
+        let e = read_description("import \"a.did\";", &Limits::default()).unwrap_err();
+        assert_eq!(e.rejection(), &Rejection::CannotImport("a.did".into()));
+        assert_eq!(e.path(), None);
+        let e = read_description("import \"main.did\";", &Limits::default()).unwrap_err();
+        assert_eq!(e.rejection(), &Rejection::ImportCycle("main.did".into()));
+    }
+
+    #[test]
+    fn the_root_path_is_resolved_too() {
+        let fs = files(&[
+            (
+                "lib/main.did",
+                "import \"../shared/s.did\"; import \"./t.did\"; type M = S;",
+            ),
+            ("shared/s.did", "type S = T;\nimport \"../lib/t.did\";"),
+            ("lib/t.did", "type T = nat;"),
+        ]);
+        let interface = read_description_file("./lib//main.did", &fs, &Limits::default()).unwrap();
+        assert_eq!(interface.get("M").unwrap().slot(), candid_types::Slot::NAT);
+        let e = read_description_file("missing.did", &fs, &Limits::default()).unwrap_err();
+        assert_eq!(
+            e.rejection(),
+            &Rejection::CannotImport("missing.did".into())
+        );
+    }
+
+    #[test]
+    fn descriptions_are_bounded_and_chains_take_no_stack() {
+        // A chain of 10,000 imports: loading keeps its chain on the heap.
+        let n = 10_000;
+        let mut fs: BTreeMap<String, String> = (0..n)
+            .map(|i| {
+                (
+                    alloc::format!("f{i}.did"),
+                    alloc::format!("import \"f{}.did\"; type F{i} = nat;", i + 1),
+                )
+            })
+            .collect();
+        fs.insert(alloc::format!("f{n}.did"), "type Last = nat;".into());
+        let limits = Limits::default().with_descriptions(n + 1);
+        let interface = read_description_file("f0.did", &fs, &limits).unwrap();
+        assert_eq!(interface.types().len(), n + 1);
+        let e = read_description_file("f0.did", &fs, &limits.with_descriptions(n)).unwrap_err();
+        assert_eq!(e.rejection(), &Rejection::TooManyDescriptions);
+        assert!(e.rejection().is_resource_limit());
+        assert_eq!(e.path(), Some(alloc::format!("f{}.did", n - 1).as_str()));
+    }
+
+    #[test]
+    fn each_description_is_read_once() {
+        use core::cell::RefCell;
+        let reads: RefCell<Vec<String>> = RefCell::new(Vec::new());
+        let fs = files(&[
+            (
+                "main.did",
+                "import \"b.did\"; import \"c.did\"; import \"b.did\";",
+            ),
+            ("b.did", "import \"a.did\"; service : { b : () -> () }"),
+            ("c.did", "import \"sub/../a.did\";"),
+            ("a.did", "type A = nat;"),
+        ]);
+        let reader = |path: &str| {
+            reads.borrow_mut().push(path.to_string());
+            fs.get(path).cloned()
+        };
+        read_description_file("main.did", &reader, &Limits::default()).unwrap();
+        assert_eq!(*reads.borrow(), ["main.did", "b.did", "a.did", "c.did"]);
+    }
+
+    #[test]
+    fn the_order_of_definitions_is_the_models() {
+        // Each description after those it imports, depth first.
+        let fs = files(&[
+            (
+                "main.did",
+                "import \"b.did\"; type M = nat; import \"c.did\";",
+            ),
+            ("b.did", "import \"a.did\"; type B = nat;"),
+            ("c.did", "type C = nat;"),
+            ("a.did", "type A = nat;"),
+        ]);
+        let interface = read_description_file("main.did", &fs, &Limits::default()).unwrap();
+        let names: Vec<_> = interface.types().map(|(name, _)| name).collect();
+        assert_eq!(names, ["A", "B", "C", "M"]);
+    }
+}
+
+#[cfg(feature = "std")]
+mod directory {
+    extern crate std;
+
+    use std::fs;
+    use std::path::PathBuf;
+
+    use crate::{Directory, Files, Limits, read_description_file};
+
+    /// A fresh directory under the system's temporary one.
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(alloc::format!(
+            "candid_syntax-{name}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("project/sub")).unwrap();
+        fs::create_dir_all(dir.join("shared")).unwrap();
+        dir
+    }
+
+    #[test]
+    fn reads_inside_its_root_only() {
+        let dir = scratch("directory");
+        fs::write(
+            dir.join("project/main.did"),
+            "import \"sub/a.did\"; import \"../shared/s.did\"; type M = A;",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("project/sub/a.did"),
+            "type A = S; import \"../../shared/s.did\";",
+        )
+        .unwrap();
+        fs::write(dir.join("shared/s.did"), "type S = nat;").unwrap();
+        fs::write(dir.join("outside.did"), "type O = nat;").unwrap();
+
+        // Rooted at the parent, the project's imports of `../shared` are inside.
+        let parent = Directory::new(&dir);
+        read_description_file("project/main.did", &parent, &Limits::default()).unwrap();
+
+        // Rooted at the project, they leave it.
+        let project = Directory::new(dir.join("project"));
+        let e = read_description_file("main.did", &project, &Limits::default()).unwrap_err();
+        assert_eq!(
+            e.rejection(),
+            &crate::Rejection::CannotImport("../shared/s.did".into())
+        );
+
+        assert!(project.read("sub/a.did").is_some());
+        assert!(project.read("../outside.did").is_none());
+        assert!(
+            project
+                .read(dir.join("outside.did").to_str().unwrap())
+                .is_none()
+        );
+        assert!(project.read("missing.did").is_none());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.join("outside.did"), dir.join("project/link.did"))
+                .unwrap();
+            assert!(project.read("link.did").is_none());
+            assert!(parent.read("project/link.did").is_some());
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

@@ -109,8 +109,14 @@ enum Resolution {
     Resolved(Slot),
 }
 
-/// The meaning of a description without imports.
-pub(crate) fn check(description: &Description) -> Result<Interface, ReadError> {
+/// The meaning of a description without imports, with the service declarations in `also`
+/// checked to be well-formed in its environment too: those of the descriptions it was
+/// expanded from, each of which must be valid on its own (`lean/Spec/Did.md`, Section
+/// 5.3). Their entries are checked, then left out of the interface's table.
+pub(crate) fn check(
+    description: &Description,
+    also: &[&crate::description::ServiceDeclaration],
+) -> Result<Interface, ReadError> {
     let definitions = &description.definitions;
     let mut index: BTreeMap<&str, usize> = BTreeMap::new();
     for (i, d) in definitions.iter().enumerate() {
@@ -223,13 +229,29 @@ pub(crate) fn check(description: &Description) -> Result<Interface, ReadError> {
             Some((arguments, service, s.service.span))
         }
     };
-    let Flattener { entries, spans, .. } = flattener;
-    let table = RawTypeTable::from_entries(entries).check().map_err(|e| {
+    let own = flattener.entries.len();
+    for s in also {
+        for t in s.arguments.iter().flatten() {
+            flattener.slot(t)?;
+        }
+        flattener.slot(&s.service)?;
+    }
+    let Flattener {
+        mut entries, spans, ..
+    } = flattener;
+    let malformed = |e: candid_types::MalformedTable| {
         ReadError::new(
             spans[e.entry().index()],
             Rejection::Malformed(e.malformation().clone()),
         )
-    })?;
+    };
+    // The other declarations' entries come after the description's own, and refer to
+    // them, never the other way: the description's own are a table by themselves.
+    let all = (entries.len() > own).then(|| entries.clone());
+    entries.truncate(own);
+    let table = RawTypeTable::from_entries(entries)
+        .check()
+        .map_err(malformed)?;
     let service = match service {
         None => None,
         Some((arguments, service, span)) => {
@@ -246,6 +268,9 @@ pub(crate) fn check(description: &Description) -> Result<Interface, ReadError> {
             })
         }
     };
+    if let Some(all) = all {
+        RawTypeTable::from_entries(all).check().map_err(malformed)?;
+    }
     let types = definitions
         .iter()
         .map(|d| (d.name.clone(), environment.names[d.name.as_str()]))

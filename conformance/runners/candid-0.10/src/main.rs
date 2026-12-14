@@ -102,6 +102,11 @@ const KNOWN: &[(&str, &str)] = &[
          declaration of a description that a plain `import` reaches",
     ),
     (
+        "did: two merged methods with one name, in a description imported plainly (5.3)",
+        "0.10 checks only the expansion's service, so it never merges the methods of a \
+         description that a plain `import` reaches, nor finds two with one name",
+    ),
+    (
         "did: a positional field after id 2^32 - 1 (4.2)",
         "0.10's grammar numbers positional fields with `id + 1` on a `u32`, which \
          overflows: a debug build panics, and a release build gives the field id 0",

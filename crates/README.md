@@ -509,18 +509,37 @@ not yet proved.
       printed, reads back as an equivalent one.
    5. `bench/` reads `rust/bench`'s `.did` text.
 
-   As built so far: descriptions without imports, which reject an import as a file that
-   cannot be read -- the right answer when there are no files to read. The lexer is a
-   loop over the bytes, and keeps a number's digits rather than its value, so that a
-   long literal costs nothing until something needs its value. The parser is recursive
-   descent, as Lean's is, bounded by `Limits::depth`: on x86-64 a level of `func` takes
-   about 1,150 bytes of stack, the most, so the default of 256 takes under 300 KiB.
-   Productivity marks each name as its chain is followed, so a chain of 100,000 names is
-   checked in linear time, where following each afresh, as Lean does with fuel, is
-   quadratic (`lean/Spec/Did.md`, Section 8). Errors come in the model's order: repeated
-   names, primitive names, each name's chain in the order defined, names inside
-   composite types, then well-formedness, whose error points at the definition of the
-   malformed entry.
+   As built so far: descriptions, with imports. The lexer is a loop over the bytes, and
+   keeps a number's digits rather than its value, so that a long literal costs nothing
+   until something needs its value. The parser is recursive descent, as Lean's is,
+   bounded by `Limits::depth`: on x86-64 a level of `func` takes about 1,150 bytes of
+   stack, the most, so the default of 256 takes under 300 KiB. Productivity marks each
+   name as its chain is followed, so a chain of 100,000 names is checked in linear time,
+   where following each afresh, as Lean does with fuel, is quadratic
+   (`lean/Spec/Did.md`, Section 8). `read_description_file` reads through `Files`,
+   implemented for a closure and a map, and, with the `std` feature, by `Directory`,
+   which reads nothing outside its root, symbolic links included. `read_description`
+   reads text as `main.did`, alone. Loading keeps its chain of imports on the heap, and
+   `Limits::descriptions` bounds the graph, at 256. Each text takes its own range of
+   offsets, so an error in the expansion, which mixes several descriptions' definitions,
+   names the description it is in, by `ReadError::path`. Errors come in the model's
+   order: parsing; expansion, which rejects a name neither a description nor its imports
+   define, then an `import service` the spec rejects, and a service declaration that is
+   not a service; then the check, which rejects repeated names, primitive names, each
+   name's chain in the order defined, then well-formedness, whose error points at the
+   malformed entry as written.
+
+   Two things are done differently from the model, for cost, with the same answers.
+   Which descriptions each reaches is a row of bits, built in one pass, where the model
+   walks the graph for each question. And each import that declares a service must be
+   valid on its own: the model reads each again, expanding and checking its imports,
+   which takes over two minutes on 256 descriptions that each `import service` all the
+   later ones. Once the expansion is accepted, only an import's own service declaration
+   can fail on its own -- everything else in it the expansion has checked -- so each is
+   flattened beside the expansion's types and checked once: the same graph takes 155 ms.
+   Three `did` vectors were added for it, which no earlier one told apart: methods
+   merged twice in a description imported plainly, and `import service` beside, or
+   behind, a plain `import`. 0.10 accepts the first, a known divergence.
 7. A service's interface from Rust source, replacing `candid_method` and
    `export_service`: the design note, then the macro. Needs steps 5 and 6.
 8. `candid_bindgen`.

@@ -12,27 +12,38 @@
 //!                 and service                      and service
 //! ```
 //!
-//! [`read_description`] does all three, and gives an [`Interface`]: the type each name
-//! denotes and the service's, in one [`TypeTable`](candid_types::TypeTable), with
-//! recursion as cycles in the table. Expanding imports is not here yet: a description
-//! that imports another is rejected, as one whose imports cannot be read.
+//! [`read_description_file`] does all three, reading the description and those it imports
+//! through [`Files`], and gives an [`Interface`]: the type each name denotes and the
+//! service's, in one [`TypeTable`](candid_types::TypeTable), with recursion as cycles in
+//! the table. [`read_description`] reads a description given as text, with nothing to
+//! import. With the `std` feature, [`Directory`] reads from the file system.
 //!
 //! Nothing here recurses without a bound: the lexer is a loop, the parser's recursion is
 //! bounded by [`Limits::depth`], and every later step recurses only as deep as the parse.
 //!
-//! No global state, no serde. `no_std`.
+//! No global state, no serde. `no_std` without the `std` feature.
 
 #![no_std]
 
 extern crate alloc;
+#[cfg(feature = "std")]
+extern crate std;
 
 mod description;
+#[cfg(feature = "std")]
+mod directory;
 mod error;
+mod import;
 mod interface;
 mod lex;
 mod parser;
 
+use alloc::borrow::ToOwned;
+
+#[cfg(feature = "std")]
+pub use directory::Directory;
 pub use error::{ReadError, Rejection, Span};
+pub use import::{Files, normalize};
 pub use interface::{Interface, ServiceDeclaration};
 
 /// Bounds on the resources reading text may take (`lean/Spec/Did.md`, Section 8). Each is
@@ -49,11 +60,20 @@ pub struct Limits {
     /// under 300 KiB at worst, under a third of the 1 MiB stack a Rust canister has, and is
     /// far deeper than any description written by hand or generated from a program.
     pub depth: usize,
+    /// The most descriptions an import graph may have, the one being read among them.
+    ///
+    /// A description from an untrusted source names files to read; each is read and
+    /// parsed once, and checked again on its own if it declares a service. The default is
+    /// 256.
+    pub descriptions: usize,
 }
 
 impl Default for Limits {
     fn default() -> Self {
-        Limits { depth: 256 }
+        Limits {
+            depth: 256,
+            descriptions: 256,
+        }
     }
 }
 
@@ -62,19 +82,41 @@ impl Limits {
     pub const fn with_depth(self, depth: usize) -> Self {
         Limits { depth, ..self }
     }
+
+    /// These limits, with `descriptions` instead.
+    pub const fn with_descriptions(self, descriptions: usize) -> Self {
+        Limits {
+            descriptions,
+            ..self
+        }
+    }
 }
 
-/// Read a description (`lean/Spec/Did.md`): its interface, or why it is rejected.
+/// Read a description given as text (`lean/Spec/Did.md`): its interface, or why it is
+/// rejected. It has nothing to import from: it is read as the file `main.did`, alone, so
+/// an import is rejected as a file that cannot be read, and `import "main.did"` as a
+/// cycle.
 pub fn read_description(text: &str, limits: &Limits) -> Result<Interface, ReadError> {
-    let tokens = lex::lex(text)?;
-    let description = parser::Parser::new(tokens, text.len(), *limits).description()?;
-    if let Some(import) = description.imports.first() {
-        return Err(ReadError::new(
-            import.span,
-            Rejection::CannotImport(import.path.clone()),
-        ));
-    }
-    interface::check(&description)
+    const LOCATION: &str = "main.did";
+    let files = |path: &str| (path == LOCATION).then(|| text.to_owned());
+    let mut sources = import::Sources::new(false);
+    import::read(&files, LOCATION, limits, &mut sources).map_err(|e| sources.locate(e))
+}
+
+/// Read the description at `path`, and those it imports, from `files`
+/// (`lean/Spec/Did.md`): its interface, or why it is rejected. An error says which
+/// description it is in, by [`ReadError::path`].
+///
+/// `path` is resolved as an import's would be, and each import against the directory of
+/// the description that contains it, so that every path [`Files`] is asked for is
+/// relative to where `files` reads from, or absolute.
+pub fn read_description_file(
+    path: &str,
+    files: &impl Files,
+    limits: &Limits,
+) -> Result<Interface, ReadError> {
+    let mut sources = import::Sources::new(true);
+    import::read(files, path, limits, &mut sources).map_err(|e| sources.locate(e))
 }
 
 #[cfg(test)]

@@ -19,7 +19,7 @@
 //!   `to`, and a `decode` or `parse` vector's expected values at its types. Where a
 //!   `decode` vector's types are its message's own header and nothing in it was coerced,
 //!   the values must give back the message's bytes (`crates/README.md`, "Order of work").
-//! - `candid_syntax` reads every `did` vector without imports: a rejected description must
+//! - `candid_syntax` reads every `did` vector, with its imports: a rejected description must
 //!   be rejected, not for a resource limit, and an accepted one must give an interface that
 //!   agrees with the vector's -- the same names, each denoting an equivalent type, and the
 //!   same form of service declaration (`lean/Spec/Did.md`, Section 7).
@@ -113,6 +113,7 @@ fn conformance_vectors() {
         "parse (values written)",
         "did (rejected)",
         "did (interface)",
+        "did (interface, with imports)",
     ] {
         assert!(
             asked.get(kind).copied().unwrap_or(0) > 0,
@@ -289,15 +290,9 @@ fn ask(vector: &Value, rust: &mut Rust) -> Result<&'static str, String> {
                 &["id", "kind", "text", "expect"]
             };
             let v = obj(vector, keys);
-            let text = v["text"].as_str().ok_or("text")?;
+            let read = read_did(v)?;
             if v["expect"] == "reject" {
-                if v.get("files").is_some() {
-                    return Ok("did (imports, not yet read)");
-                }
-                return match candid_syntax::read_description(
-                    text,
-                    &candid_syntax::Limits::default(),
-                ) {
+                return match read {
                     Ok(_) => Err("the description is read".to_string()),
                     Err(e) if e.rejection().is_resource_limit() => {
                         Err(format!("rejected for a resource limit: {e}"))
@@ -319,21 +314,49 @@ fn ask(vector: &Value, rust: &mut Rust) -> Result<&'static str, String> {
                 }
             }
             well_formed_types(&iface["table"], roots.into_iter())?;
-            if v.get("files").is_some() {
-                return Ok("did (imports, not yet read)");
-            }
-            let interface =
-                candid_syntax::read_description(text, &candid_syntax::Limits::default())
-                    .map_err(|e| format!("the description is rejected: {e}"))?;
+            let interface = read.map_err(|e| format!("the description is rejected: {e}"))?;
             same_interface(&interface, iface)?;
-            Ok("did (interface)")
+            Ok(if v.get("files").is_some() {
+                "did (interface, with imports)"
+            } else {
+                "did (interface)"
+            })
         }
         other => Err(format!("unknown kind {other:?}")),
     }
 }
 
+/// Read a `did` vector's description: alone, or as `main.did` beside its `files`, each at
+/// its path, through [`candid_syntax::Files`] (`conformance/README.md`).
+fn read_did(
+    v: &Json,
+) -> Result<Result<candid_syntax::Interface, candid_syntax::ReadError>, String> {
+    let text = v["text"].as_str().ok_or("text")?;
+    let limits = candid_syntax::Limits::default();
+    let Some(files) = v.get("files") else {
+        return Ok(candid_syntax::read_description(text, &limits));
+    };
+    let mut map = BTreeMap::new();
+    for file in files.as_array().ok_or("files")? {
+        let file = file.as_array().ok_or("a file")?;
+        let path = file[0].as_str().ok_or("a path")?;
+        agree(candid_syntax::normalize(path) == path, || {
+            format!("{path:?} is not in normal form")
+        })?;
+        map.insert(
+            path.to_string(),
+            file[1].as_str().ok_or("a text")?.to_string(),
+        );
+    }
+    // The description being read is `main.did`, whatever `files` has there.
+    map.insert("main.did".to_string(), text.to_string());
+    Ok(candid_syntax::read_description_file(
+        "main.did", &map, &limits,
+    ))
+}
+
 /// `interface` agrees with the vector's (`lean/Spec/Did.md`, Section 7): the same names,
-/// in the same order, each denoting an equivalent type, and service declarations of the
+/// each denoting an equivalent type, and service declarations of the
 /// same form with equivalent types.
 fn same_interface(interface: &candid_syntax::Interface, expected: &Json) -> Result<(), String> {
     let table = read_table(&expected["table"])?.check().unwrap();
@@ -347,6 +370,7 @@ fn same_interface(interface: &candid_syntax::Interface, expected: &Json) -> Resu
             .ok_or("our root does not resolve")?;
         Ok(candid_types::is_equivalent(ours, theirs))
     };
+    // The same names, in any order: the vectors list them as written, by hand.
     let types = expected["types"].as_array().ok_or("types")?;
     agree(interface.types().len() == types.len(), || {
         format!(
@@ -355,12 +379,13 @@ fn same_interface(interface: &candid_syntax::Interface, expected: &Json) -> Resu
             types.len()
         )
     })?;
-    for ((name, root), pair) in interface.types().zip(types) {
+    for pair in types {
         let pair = pair.as_array().ok_or("type pair")?;
-        agree(name == pair[0], || {
-            format!("{name} is defined where {} is", pair[0])
-        })?;
-        agree(equivalent(root.slot(), &pair[1])?, || {
+        let name = pair[0].as_str().ok_or("a name")?;
+        let ours = interface
+            .get(name)
+            .ok_or_else(|| format!("{name} is not defined"))?;
+        agree(equivalent(ours.slot(), &pair[1])?, || {
             format!("{name} denotes another type")
         })?;
     }
