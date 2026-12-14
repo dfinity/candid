@@ -1,5 +1,6 @@
 //! What a description means (`lean/Spec/Did.md`, Section 6): an interface. A
-//! transcription of `lean/Candid/Did/Check.lean` and `lean/Candid/Text/Flatten.lean`.
+//! transcription of `checkDescriptionWith` in `lean/Candid/Did/Check.lean`, and of
+//! `lean/Candid/Text/Flatten.lean`.
 //!
 //! **The table.** Every definition whose right-hand side is a composite type, such as
 //! `type list = opt record { head : nat; tail : list }`, owns one entry of the table,

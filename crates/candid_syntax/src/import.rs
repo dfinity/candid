@@ -3,6 +3,10 @@
 //! its meaning. A transcription of `lean/Candid/Did/Import.lean`, and of
 //! `checkDescriptionIn` in `lean/Candid/Did/Check.lean`.
 //!
+//! **Reachability** is the one place this is not written as the model is: which
+//! descriptions each reaches is a row of bits ([`Reachable`]), built once, where the model
+//! walks the graph for each question. The answers are the same sets.
+//!
 //! **Paths** name descriptions, segments separated by `/`. An import's path is resolved
 //! against the directory of the description that contains it, and normalized textually
 //! ([`normalize`]), so equal files have equal paths. [`Files`] is asked for each path in
@@ -475,19 +479,15 @@ fn expand(all: &[Loaded]) -> Result<Description, ReadError> {
 }
 
 /// The interface of the description at `root`, read from `files` with what it imports,
-/// or why it is rejected.
+/// or why it is rejected: the model's `checkDescriptionIn`.
 ///
-/// Each of its imports, direct or indirect, must be valid on its own (Section 5.3): read
-/// the same way, as the description being read. The model reads each again, expanding and
-/// checking its own imports; that costs time quartic in the descriptions of a dense
-/// graph. Once the expansion of `root` is accepted, the only part of an import that can
-/// fail on its own is its service declaration, which the expansion discards. Everything
-/// else is checked already: its definitions are among the expansion's, and use only names
-/// it or its imports define, which denote the same types there; every `import service`
-/// in the graph is checked, and so are the methods each description provides, whose
-/// names resolve to a service type in the expansion. So each import's own service
-/// declaration -- its initialization arguments and service type, as written -- is
-/// flattened beside the expansion's types, and checked to be well-formed, once.
+/// Each of its imports, direct or indirect, must be valid on its own (Section 5.3). As in
+/// the model, an import is not read again for it: once the expansion of `root` is
+/// accepted, only an import's own service declaration can make it invalid on its own, so
+/// each is flattened beside the expansion's types and checked once
+/// ([`interface::check`]'s `also`). The model's header says why, and states the claim that
+/// this agrees with reading each again, `checkDescriptionInByReading`, which
+/// `lake exe oracle` checks.
 pub(crate) fn read(
     files: &dyn Files,
     root: &str,

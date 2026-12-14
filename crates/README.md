@@ -529,17 +529,21 @@ not yet proved.
    name's chain in the order defined, then well-formedness, whose error points at the
    malformed entry as written.
 
-   Two things are done differently from the model, for cost, with the same answers.
    Which descriptions each reaches is a row of bits, built in one pass, where the model
-   walks the graph for each question. And each import that declares a service must be
-   valid on its own: the model reads each again, expanding and checking its imports,
-   which takes over two minutes on 256 descriptions that each `import service` all the
-   later ones. Once the expansion is accepted, only an import's own service declaration
-   can fail on its own -- everything else in it the expansion has checked -- so each is
-   flattened beside the expansion's types and checked once: the same graph takes 155 ms.
-   Three `did` vectors were added for it, which no earlier one told apart: methods
-   merged twice in a description imported plainly, and `import service` beside, or
-   behind, a plain `import`. 0.10 accepts the first, a known divergence.
+   walks the graph for each question: the same sets, found faster. And each import that
+   declares a service must be valid on its own: read as written, that is reading each
+   again, expanding and checking its imports, which took over two minutes on 256
+   descriptions that each `import service` all the later ones. Once the expansion is
+   accepted, only an import's own service declaration can fail on its own -- everything
+   else in it the expansion has checked -- so the model, `checkDescriptionIn`, flattens
+   each beside the expansion's types and checks them once, and Rust transcribes it: the
+   same graph takes 155 ms. The rule as written stays in Lean as
+   `checkDescriptionInByReading`, and `checkDescriptionIn_eq`, that the two agree, is
+   stated in `lean/Candid/Did/Check.lean` and checked by `lake exe oracle` over every
+   `did` vector, as `decodeAt_eq` is. Three `did` vectors were added, which no earlier
+   one told apart: methods merged twice in a description imported plainly, and
+   `import service` beside, or behind, a plain `import`. 0.10 accepts the first, a
+   known divergence.
 7. A service's interface from Rust source, replacing `candid_method` and
    `export_service`: the design note, then the macro. Needs steps 5 and 6.
 8. `candid_bindgen`.
