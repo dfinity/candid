@@ -356,6 +356,57 @@ fn a_field_borrowed_for_static() {
     );
 }
 
+/// Text read through an adapter that copies it, so nothing borrows from the message.
+mod owned_text {
+    use super::*;
+    use std::borrow::Cow;
+
+    pub(super) fn intern_type(types: &mut TypeBuilder) -> Slot {
+        String::intern_type(types)
+    }
+
+    // An adapter takes the field's own type.
+    #[allow(clippy::ptr_arg)]
+    pub(super) fn encode(
+        t: &Cow<'static, str>,
+        writer: ValueWriter<'_>,
+    ) -> Result<(), EncodeError> {
+        t.as_ref().encode(writer)
+    }
+
+    pub(super) fn try_decode(
+        reader: ValueReader<'_, '_>,
+    ) -> Result<Option<Cow<'static, str>>, DecodeError> {
+        Ok(String::try_decode(reader)?.map(Cow::Owned))
+    }
+}
+
+/// `'static` in a field with an adapter, which decides that nothing is borrowed.
+#[derive(CandidType, Debug, PartialEq)]
+struct Copied(#[candid(with = "owned_text")] std::borrow::Cow<'static, str>);
+
+/// The same, in an enum's record variant.
+#[derive(CandidType, Debug, PartialEq)]
+enum CopiedIn {
+    Record {
+        #[candid(with = "owned_text")]
+        text: std::borrow::Cow<'static, str>,
+        n: u8,
+    },
+}
+
+#[test]
+fn a_field_with_an_adapter_decodes_from_any_message() {
+    let bytes = message(&Copied("a".into()));
+    assert_eq!(read::<Copied>(&bytes).unwrap(), Some(Copied("a".into())));
+    let value = CopiedIn::Record {
+        text: "b".into(),
+        n: 1,
+    };
+    let bytes = message(&value);
+    assert_eq!(read::<CopiedIn>(&bytes).unwrap(), Some(value));
+}
+
 /// A lifetime of the name the derive would give the message's.
 #[derive(CandidType, Debug, PartialEq)]
 struct Clash<'__message> {

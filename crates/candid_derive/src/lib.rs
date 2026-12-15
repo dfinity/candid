@@ -231,7 +231,7 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
         )
     };
 
-    let (intern, encode, decode) = match &input.data {
+    let (intern, encode, decode, borrows_static) = match &input.data {
         Data::Struct(s) => {
             let shape = shape(&s.fields)?;
             let path = quote!(Self);
@@ -239,6 +239,7 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
                 intern_struct(&crate_path, &shape, &key),
                 encode_shape(&crate_path, &shape, Access::OfSelf),
                 decode_shape(&crate_path, &shape, &path, &message),
+                borrows_for_static(&shape),
             )
         }
         Data::Enum(e) => {
@@ -258,6 +259,7 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
                 intern_enum(&crate_path, &alternatives, &key),
                 encode_enum(&crate_path, &alternatives),
                 decode_enum(&crate_path, &alternatives, &message),
+                alternatives.iter().any(|a| borrows_for_static(&a.shape)),
             )
         }
         Data::Union(u) => {
@@ -286,7 +288,7 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
         .map(|l| l.lifetime.clone())
         .collect();
     // A field borrowed for `'static` can be read only from a message that lives as long.
-    if borrows_for_static(&input.data) {
+    if borrows_static {
         lifetimes.push(parse_quote!('static));
     }
     // The message outlives every lifetime of the type, so the type can borrow from it.
@@ -358,20 +360,22 @@ fn lifetimes_in(tokens: Tokens, taken: &mut HashSet<String>) {
     }
 }
 
-/// Whether a field's type names `'static`, which is not among the type's parameters.
+/// Whether a field's type names `'static`, which is not among the type's parameters. A
+/// field with a `with` adapter is left out: the adapter reads it, and decides whether it
+/// borrows.
 ///
 /// Read from the tokens, so a `'static` behind a type alias is missed. A `Decode` bound
 /// for each field's type would see through it, but a recursive type's bound then requires
 /// itself, which rustc rejects as an overflow (E0275).
-fn borrows_for_static(data: &Data) -> bool {
-    let fields: Vec<&syn::Field> = match data {
-        Data::Struct(s) => s.fields.iter().collect(),
-        Data::Enum(e) => e.variants.iter().flat_map(|v| &v.fields).collect(),
-        Data::Union(_) => Vec::new(),
+fn borrows_for_static(shape: &Shape) -> bool {
+    let fields: &[Field] = match shape {
+        Shape::Unit => &[],
+        Shape::Newtype(f) => core::slice::from_ref(f),
+        Shape::Record(fields) => fields,
     };
-    fields.iter().any(|f| {
+    fields.iter().filter(|f| f.with.is_none()).any(|f| {
         let mut named = HashSet::new();
-        let ty = &f.ty;
+        let ty = &f.rust_type;
         lifetimes_in(quote!(#ty), &mut named);
         named.contains("static")
     })
