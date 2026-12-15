@@ -44,6 +44,11 @@ use syn::{
 /// names `'static` as written: `struct Label(&'static str)`. Behind a type alias, as in
 /// `struct Label(Text)` with `type Text = &'static str`, the derived `Decode` does not
 /// compile, so write the type out.
+///
+/// Each type parameter `T` is bounded by `CandidType`, `Encode` and `Decode` in the impl
+/// that needs it, so the declaration need not say so. It must not bound `T` by `Decode` or
+/// `DecodeOwned`, as `struct S<T: DecodeOwned>(T)` does: the derived `Decode` would then
+/// have two bounds of `Decode` on `T`, at two lifetimes, and does not compile.
 #[proc_macro_derive(CandidType, attributes(candid))]
 pub fn derive_candid_type(input: TokenStream) -> TokenStream {
     let input = syn::parse_macro_input!(input as DeriveInput);
