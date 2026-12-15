@@ -37,6 +37,13 @@ use syn::{
 ///   re-exports it.
 ///
 /// `#[serde(...)]` attributes are not read.
+///
+/// A type that borrows, such as `struct View<'a> { text: &'a str }`, is decoded from a
+/// message that outlives its lifetimes. A field borrowed for `'static` makes it decoded
+/// only from a `'static` message, and the derive sees that only where the field's type
+/// names `'static` as written: `struct Label(&'static str)`. Behind a type alias, as in
+/// `struct Label(Text)` with `type Text = &'static str`, the derived `Decode` does not
+/// compile, so write the type out.
 #[proc_macro_derive(CandidType, attributes(candid))]
 pub fn derive_candid_type(input: TokenStream) -> TokenStream {
     let input = syn::parse_macro_input!(input as DeriveInput);
@@ -352,6 +359,10 @@ fn lifetimes_in(tokens: Tokens, taken: &mut HashSet<String>) {
 }
 
 /// Whether a field's type names `'static`, which is not among the type's parameters.
+///
+/// Read from the tokens, so a `'static` behind a type alias is missed. A `Decode` bound
+/// for each field's type would see through it, but a recursive type's bound then requires
+/// itself, which rustc rejects as an overflow (E0275).
 fn borrows_for_static(data: &Data) -> bool {
     let fields: Vec<&syn::Field> = match data {
         Data::Struct(s) => s.fields.iter().collect(),
