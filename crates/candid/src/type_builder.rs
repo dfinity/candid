@@ -279,6 +279,17 @@ fn for_each_slot(c: &mut Composite, mut f: impl FnMut(&mut Slot)) {
 /// Rust types of one Candid type may still have two slots, and then `Node` has two
 /// entries, which are the same type.
 ///
+/// **The arguments are built before each lookup**, even for a type the builder has seen:
+/// its key is not known until they are. So building a type costs as much as building
+/// its type expression written out in full. `Branch<T, T>` nested `n` deep takes `2^n`
+/// calls, where 0.10, which caches by `TypeId` before looking at the arguments, takes
+/// `n`. That stays bounded in practice, because rustc's own compile time for such a type
+/// doubles with each level too: a two-field `Branch` nested 24 deep takes about 3 s to
+/// compile, and 28 deep, 40 s. A key known at compile time, an associated const hashing
+/// the type's path and its arguments', was tried and measured: it is linear here, but it
+/// makes no difference to the types programs use, whose arguments do not repeat, so it
+/// was not kept ([#830](https://github.com/dfinity/candid/pull/830)).
+///
 /// **A key must name one type.** Two Rust types with one key share an entry, whatever
 /// their Candid types. The derive's keys can meet in three ways:
 ///
