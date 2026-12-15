@@ -29,6 +29,9 @@ def entry (c : Composite) : Fixture := closeOne c
 def expectSub (a b : Fixture) (want : Bool) (id : String) : Vector :=
   ⟨id, .subtype a b want⟩
 
+def expectEquiv (a b : Fixture) (want : Bool) (id : String) : Vector :=
+  ⟨id, .equivalent a b want⟩
+
 def expectHash (input : String) (want : UInt32) : Vector :=
   ⟨s!"hash {repr input} = {want}", .hash input want⟩
 
@@ -326,6 +329,90 @@ def vecOmegaChecks : List Vector :=
   , expectSub vecOmegaEven vecOmegaOdd true "vec-omega <: its own unrolling"
   , expectSub vecOmegaOdd vecOmegaEven true "vec-omega's unrolling <: it" ]
 
+/-! ## Equivalence
+
+Two types are equivalent when they are the same infinite tree (`lean/Spec/Types.md`,
+Section 3.4), however their tables are laid out. On recursive tables the procedure has
+to assume a pair it meets again, and still discharge the obligations left beside it. -/
+
+/-- `type S = record { next : S; extra : a }` unrolled across two entries, with
+`extra : b` in the second. -/
+def twoCycleWith (a b : Slot) : Fixture :=
+  { table := { entries := #[ recordOf [("next", .ref 1), ("extra", a)],
+                             recordOf [("next", .ref 0), ("extra", b)] ] }
+    root := .ref 0 }
+
+/-- `opt nat`, after an entry nothing refers to. -/
+def optNatSecond : Fixture :=
+  { table := { entries := #[ .record [], .opt nat ] }, root := .ref 1 }
+
+/-- `record { a : opt nat; b : opt nat }`, its fields sharing one entry or not. -/
+def twoOptsShared : Fixture := close do
+  let o ← intern (.opt nat)
+  intern (recordOf [("a", o), ("b", o)])
+
+def twoOptsApart : Fixture := close do
+  let a ← intern (.opt nat)
+  let b ← intern (.opt nat)
+  intern (recordOf [("a", a), ("b", b)])
+
+def equivalenceChecks : List Vector :=
+  [ expectEquiv (atom .nat) (atom .nat) true "equivalent: nat and nat"
+  , expectEquiv (atom .nat) (atom .int) false "not equivalent: nat and int"
+  , expectEquiv (atom .reserved) (entry (.opt nat)) false
+      "not equivalent: reserved and opt nat, though each is a subtype of the other"
+  , expectEquiv (atom .nat) (entry (.opt nat)) false
+      "not equivalent: a primitive and a composite"
+  , expectEquiv (entry (.opt nat)) optNatSecond true
+      "equivalent: the same entry at another index"
+  , expectEquiv twoOptsShared twoOptsApart true
+      "equivalent: two fields sharing an entry, and each with its own"
+  , expectEquiv (entry (.record [(1, nat), (0, text)])) (entry (.record [(0, text), (1, nat)]))
+      true "equivalent: a record's fields in another order"
+  , expectEquiv (serviceOf [("a", .func [] [] []), ("b", .func [nat] [] [])])
+      (serviceOf [("b", .func [nat] [] []), ("a", .func [] [] [])]) true
+      "equivalent: a service's methods in another order"
+  , expectEquiv (entry (.record [(0, nat)])) (entry (.variant [(0, nat)])) false
+      "not equivalent: a record and a variant with the same fields"
+  , expectEquiv (entry (.record [(0, nat)])) (entry (.record [(1, nat)])) false
+      "not equivalent: records with as many fields, under other labels"
+  , expectEquiv (close do intern (recordOf [("a", ← intern (.opt nat))]))
+      (close do intern (recordOf [("b", ← intern (.opt nat))])) false
+      "not equivalent: record { a : opt nat } and record { b : opt nat }, subtypes both ways"
+  , expectEquiv (entry (.variant [(0, nat)])) (entry (.variant [(1, nat)])) false
+      "not equivalent: variants with as many alternatives, under other labels"
+  , expectEquiv (serviceOf [("m", .func [] [] [])]) (serviceOf [("n", .func [] [] [])]) false
+      "not equivalent: services with as many methods, under other names"
+  , expectEquiv (entry (.record [])) (close do intern (recordOf [("a", ← intern (.opt nat))]))
+      false "not equivalent: record {} and record { a : opt nat }, subtypes both ways"
+  , expectEquiv (entry (.func [nat] [] [])) (entry (.func [nat] [] [.query])) false
+      "not equivalent: functions that differ only in an annotation"
+  , expectEquiv (entry (.func [nat] [] [])) (entry (.func [] [nat] [])) false
+      "not equivalent: a parameter and a result"
+  , expectEquiv (entry (.future (-25) [1])) (entry (.future (-25) [1])) true
+      "equivalent: future types with the same opcode and bytes"
+  , expectEquiv (entry (.future (-25) [1])) (entry (.future (-25) [2])) false
+      "not equivalent: future types with other bytes"
+  , expectEquiv (entry (.future (-25) [])) (entry (.future (-26) [])) false
+      "not equivalent: future types with other opcodes"
+  , expectEquiv selfLoop selfLoop true "equivalent: a self-loop and itself"
+  , expectEquiv selfLoop twoCycle true
+      "equivalent: a self-loop and the same type over two entries"
+  , expectEquiv twoCycle selfLoop true
+      "equivalent: the same type over two entries and a self-loop"
+  , expectEquiv vecOmegaEven vecOmegaOdd true
+      "equivalent: vec-omega and its unrolling, in one table"
+  , expectEquiv (selfLoopWith nat) (twoCycleWith nat nat) true
+      "equivalent: a recursive record and its unrolling"
+  , expectEquiv (selfLoopWith nat) (selfLoopWith int) false
+      "not equivalent: recursive records whose field beside the cycle differs"
+  , expectEquiv (selfLoopWith nat) (twoCycleWith nat int) false
+      "not equivalent: a recursive record and an unrolling that differs only in its second entry"
+  , expectEquiv (twoCycleWith nat int) (selfLoopWith nat) false
+      "not equivalent: an unrolling that differs only in its second entry and a recursive record"
+  , expectEquiv (selfLoopWith nat) selfLoop false
+      "not equivalent: recursive records, one with a field the other lacks" ]
+
 /-! ## Contravariance: the pair accounting swaps with the tables, and keeps direction
 
 The parameter premise of the function rule swaps the two tables, so it must swap the
@@ -622,7 +709,12 @@ def coerceVecChecks : List Vector :=
     -- Pointwise, with no premise on the types: an empty vector coerces whatever its
     -- element types, although `vec nat !<: vec text`.
   , expectCoerce (.vec []) (entry (.vec nat)) (entry (.vec text)) (some (.vec []))
-      "vec {} : vec nat ~> vec {} : vec text (no premise on the element types)" ]
+      "vec {} : vec nat ~> vec {} : vec text (no premise on the element types)"
+    -- A fixed-width number coerces only to itself: no widening.
+  , expectCoerce (.vec [.nat32 1]) (entry (.vec nat32)) (entry (.vec nat64)) none
+      "vec {1} : vec nat32 ~> reject : vec nat64"
+  , expectCoerce (.vec []) (entry (.vec text)) (entry (.vec nat64)) (some (.vec []))
+      "vec {} : vec text ~> vec {} : vec nat64" ]
 
 def coerceRecordChecks : List Vector :=
   [ expectCoerce (recordVal [("a", .nat 1), ("b", .text "x")])
@@ -751,6 +843,37 @@ def decodeLebChecks : List Vector :=
   , expectDecode "4449444c 00 01 7d 80 80 80 80 80 80 80 80 80 02" (primitives [nat])
       (some [.nat 18446744073709551616]) "decode: nat 2^64"
   , expectDecode "4449444c 00 01 7d 85" (primitives [nat]) none "decode: nat runs past the end"
+    -- Either side of 64 bits, where a receiver may read a number in place.
+  , expectDecode "4449444c 00 01 7d ff ff ff ff ff ff ff ff ff 01" (primitives [nat])
+      (some [.nat 18446744073709551615]) "decode: nat 2^64 - 1"
+  , expectDecode "4449444c 00 01 7d 80 80 80 80 80 80 80 80 80 01" (primitives [nat])
+      (some [.nat 9223372036854775808]) "decode: nat 2^63"
+  , expectDecode "4449444c 00 01 7d 85 80 80 80 80 80 80 80 80 80 80 00" (primitives [nat]) (some [.nat 5])
+      "decode: nat 5 in twelve bytes"
+  , expectDecode "4449444c 00 01 7c ff ff ff ff ff ff ff ff ff 00" (primitives [int])
+      (some [.int 9223372036854775807]) "decode: int 2^63 - 1"
+  , expectDecode "4449444c 00 01 7c 80 80 80 80 80 80 80 80 80 01" (primitives [int])
+      (some [.int 9223372036854775808]) "decode: int 2^63"
+  , expectDecode "4449444c 00 01 7c 80 80 80 80 80 80 80 80 80 7f" (primitives [int])
+      (some [.int (-9223372036854775808)]) "decode: int -2^63"
+  , expectDecode "4449444c 00 01 7c ff ff ff ff ff ff ff ff ff 7e" (primitives [int])
+      (some [.int (-9223372036854775809)]) "decode: int -2^63 - 1"
+  , expectDecode "4449444c 00 01 7c ff ff ff ff ff ff ff ff ff ff ff 7f" (primitives [int]) (some [.int (-1)])
+      "decode: int -1 in twelve bytes"
+    -- Past 128 bits, which `nat` and `int` are not bounded by, though some receivers'
+    -- integers are.
+  , expectDecode "4449444c 00 01 7d ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff 03" (primitives [nat])
+      (some [.nat 340282366920938463463374607431768211455]) "decode: nat 2^128 - 1"
+  , expectDecode "4449444c 00 01 7d 80 80 80 80 80 80 80 80 80 80 80 80 80 80 80 80 80 80 04" (primitives [nat])
+      (some [.nat 340282366920938463463374607431768211456]) "decode: nat 2^128"
+  , expectDecode "4449444c 01 6e 7d 01 00 01 80 80 80 80 80 80 80 80 80 80 80 80 80 80 80 80 80 80 04" optNatT
+      (some [.opt (.nat 340282366920938463463374607431768211456)]) "decode: opt nat 2^128"
+  , expectDecode "4449444c 00 01 7c 80 80 80 80 80 80 80 80 80 80 80 80 80 80 80 80 80 80 7e" (primitives [int])
+      (some [.int (-170141183460469231731687303715884105728)]) "decode: int -2^127"
+  , expectDecode "4449444c 00 01 7c ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff ff 7d" (primitives [int])
+      (some [.int (-170141183460469231731687303715884105729)]) "decode: int -2^127 - 1"
+  , expectDecode "4449444c 00 01 7c 80 80 80 80 80 80 80 80 80 80 80 80 80 80 80 80 80 80 02" (primitives [int])
+      (some [.int 170141183460469231731687303715884105728]) "decode: int 2^127"
   , expectDecode "4449444c 00 01 7c ff 7e" (primitives [int]) (some [.int (-129)]) "decode: int -129"
   , expectDecode "4449444c 00 01 7c c0 00" (primitives [int]) (some [.int 64])
       "decode: int 64 takes two bytes"
@@ -801,6 +924,35 @@ def decodeOptVecChecks : List Vector :=
       (some [.vec [.nat8 1, .nat8 2, .nat8 3]]) "decode: vec nat8"
   , expectDecode "4449444c 01 6d 7b 01 00 03 01 02" (typesOf do return [← intern (.vec nat8)])
       none "decode: vec runs past the end"
+  , expectDecode "4449444c 01 6d 76 01 00 02 fe ff 2c 01" (typesOf do return [← intern (.vec int16)])
+      (some [.vec [.int16 (-2), .int16 300]]) "decode: vec int16"
+  , expectDecode "4449444c 01 6d 78 01 00 02 01 00 00 00 00 00 00 00 02 00 00"
+      (typesOf do return [← intern (.vec nat64)]) none
+      "decode: vec nat64 runs past the end within an element"
+  , expectDecode "4449444c 01 6d 7a 01 00 02 01 00 ff ff"
+      (typesOf do return [← intern (.vec nat16)])
+      (some [.vec [.nat16 1, .nat16 65535]]) "decode: vec nat16"
+  , expectDecode "4449444c 01 6d 79 01 00 02 01 00 00 00 ff ff ff ff"
+      (typesOf do return [← intern (.vec nat32)])
+      (some [.vec [.nat32 1, .nat32 4294967295]]) "decode: vec nat32"
+  , expectDecode "4449444c 01 6d 77 01 00 02 ff 7f"
+      (typesOf do return [← intern (.vec int8)])
+      (some [.vec [.int8 (-1), .int8 (127)]]) "decode: vec int8"
+  , expectDecode "4449444c 01 6d 75 01 00 02 fe ff ff ff 01 00 00 00"
+      (typesOf do return [← intern (.vec int32)])
+      (some [.vec [.int32 (-2), .int32 (1)]]) "decode: vec int32"
+  , expectDecode "4449444c 01 6d 74 01 00 02 fe ff ff ff ff ff ff ff 01 00 00 00 00 00 00 00"
+      (typesOf do return [← intern (.vec int64)])
+      (some [.vec [.int64 (-2), .int64 (1)]]) "decode: vec int64"
+  , expectDecode "4449444c 01 6d 73 01 00 02 00 00 80 3f 00 00 00 80"
+      (typesOf do return [← intern (.vec float32)])
+      (some [.vec [.float32 0x3f800000, .float32 0x80000000]]) "decode: vec float32"
+  , expectDecode "4449444c 01 6d 72 01 00 01 01 00 00 00 00 00 f8 7f"
+      (typesOf do return [← intern (.vec float64)])
+      (some [.vec [.float64 0x7ff8000000000001]]) "decode: vec float64"
+  , expectDecode "4449444c 01 6d 73 01 00 02 00 00 80 3f 00 00"
+      (typesOf do return [← intern (.vec float32)]) none
+      "decode: vec float32 runs past the end within an element"
   , expectDecode "4449444c 01 6d 7f 01 00 03" (typesOf do return [← intern (.vec null)])
       (some [.vec [.null, .null, .null]]) "decode: vec null, whose elements take no bytes" ]
 
@@ -1032,7 +1184,7 @@ def decodeChecks : List Vector :=
 def handwritten : List Vector :=
   hashChecks ++ primitiveChecks ++ optChecks ++ vecChecks ++ recordChecks ++
   variantChecks ++ funcChecks ++ serviceChecks ++ wellFormedChecks ++
-  recursiveChecks ++ vecOmegaChecks ++ contraChecks ++ sharedChecks ++ leakChecks ++
+  recursiveChecks ++ vecOmegaChecks ++ equivalenceChecks ++ contraChecks ++ sharedChecks ++ leakChecks ++
   transitivityChecks ++ coerceChecks ++ decodeChecks
 
 end Oracle

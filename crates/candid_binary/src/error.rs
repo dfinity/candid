@@ -1,5 +1,6 @@
 //! Why a message is rejected.
 
+use alloc::sync::Arc;
 use core::fmt;
 
 use candid_types::{FieldId, MalformedTable, Primitive, Slot};
@@ -8,34 +9,47 @@ use candid_types::{FieldId, MalformedTable, Primitive, Slot};
 ///
 /// The conformance vectors say only *that* a message is rejected; the reason and the
 /// position are for people.
+///
+/// It is one pointer, so that a `Result` holding it is small: a receiver returns one
+/// from every level of a value, and each level's frame holds one, on a stack a canister
+/// has 1 MiB of. A message is rejected once, so it is allocated once; the decoder hands
+/// out the first rejection again on every later call, and a clone allocates nothing.
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub struct DecodeError {
+pub struct DecodeError(Arc<Rejected>);
+
+// One pointer, as the frames of a receiver's recursion need it to be.
+const _: () = assert!(core::mem::size_of::<DecodeError>() == core::mem::size_of::<usize>());
+
+/// What a [`DecodeError`] holds.
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct Rejected {
     position: usize,
     rejection: Rejection,
 }
 
 impl DecodeError {
+    #[cold]
     pub(crate) fn new(position: usize, rejection: Rejection) -> Self {
-        DecodeError {
+        DecodeError(Arc::new(Rejected {
             position,
             rejection,
-        }
+        }))
     }
 
     /// The offset in the message where the problem starts.
     pub fn position(&self) -> usize {
-        self.position
+        self.0.position
     }
 
     /// What the problem is.
     pub fn rejection(&self) -> &Rejection {
-        &self.rejection
+        &self.0.rejection
     }
 }
 
 impl fmt::Display for DecodeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "at byte {}: {}", self.position, self.rejection)
+        write!(f, "at byte {}: {}", self.0.position, self.0.rejection)
     }
 }
 
@@ -44,9 +58,10 @@ impl core::error::Error for DecodeError {}
 /// One reason a message is rejected (`lean/Spec/Binary.md`).
 ///
 /// All are rejections the spec requires, except the resource limits it allows (Section
-/// 9), which [`Rejection::is_resource_limit`] tells apart, and two that are bugs in a
+/// 9), which [`Rejection::is_resource_limit`] tells apart, two that are bugs in a
 /// receiver rather than in the message: [`Rejection::ReceiverMismatch`] and
-/// [`Rejection::FieldNotExpected`].
+/// [`Rejection::FieldNotExpected`], and one that is the receiver's choice of
+/// representation: [`Rejection::OutOfRange`].
 ///
 /// The rejections the model gives are its `Rejection`s (`lean/Candid/Wire.lean`), by the
 /// same names, at the same byte: the start of the item rejected
@@ -150,6 +165,13 @@ pub enum Rejection {
     /// Not the message's fault: the receiver asked for a record field its type does not
     /// have, or not in ascending order of id, which is a bug in the receiver.
     FieldNotExpected(FieldId),
+    /// Not the message's fault: a value of the receiver's type that the receiver's
+    /// representation cannot hold, such as a `nat` past `u128::MAX` read into a `u128`
+    /// ([`ValueReader::fit`](crate::ValueReader::fit)).
+    OutOfRange {
+        /// The receiver's type for the value.
+        expected: Slot,
+    },
 }
 
 impl Rejection {
@@ -222,6 +244,10 @@ impl fmt::Display for Rejection {
             Rejection::ReceiverMismatch { expected, method } => write!(
                 f,
                 "the receiver read a {method} where its type is {expected:?}"
+            ),
+            Rejection::OutOfRange { expected } => write!(
+                f,
+                "a value of type {expected:?} that the receiver cannot hold"
             ),
             Rejection::FieldNotExpected(id) => write!(
                 f,

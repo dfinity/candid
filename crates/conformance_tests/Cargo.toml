@@ -9,7 +9,9 @@ repository.workspace = true
 publish.workspace = true
 
 [dev-dependencies]
+candid.workspace = true
 candid_binary.workspace = true
+candid_syntax.workspace = true
 candid_types.workspace = true
 candid_value.workspace = true
 serde_json.workspace = true

@@ -536,6 +536,15 @@ Named here so they are obligations rather than oversights.
   every `decode` and `coerce` vector, and on generated messages where a failed value
   has more after it to skip (`decodeAtViolations`); stated in the file's header, not as
   a `sorry`.
+- **Valid on its own, without reading again.**
+  [Candid/Did/Check.lean](Candid/Did/Check.lean)'s `checkDescriptionIn` checks that each
+  import is valid on its own (`lean/Spec/Did.md`, Section 5.3) by checking its own service
+  declaration beside the expansion's types, and `checkDescriptionIn_eq` says it gives the
+  answer of `checkDescriptionInByReading`, which reads each import again, as the rule is
+  written. The executable checks it on every `did` vector (`onItsOwnDisagreement`);
+  stated, with why it holds, in the file's header, not as a `sorry`. Reading each import
+  again costs time quartic in the descriptions of a dense graph: over two minutes in
+  `candid_syntax` for 256 descriptions that each `import service` all the later ones.
 - **Membership is a scan.** `seen` and `seenRev` are lists, so `contains` walks every
   pair recorded so far, and a table of *n* entries in one long cycle costs O(n²):
   measured 234 ms at 10,000 entries and 6.3 s at 50,000. `run` is tail-recursive, so
@@ -551,7 +560,8 @@ Named here so they are obligations rather than oversights.
   would let it resolve.
 - **Encoding vectors.** An encoding vector is a value and a type, and the check is that
   an implementation's bytes decode to an *equivalent* type and the same value.
-  Equivalence is written now ([Candid/Equiv.lean](Candid/Equiv.lean)); the vectors are not.
+  Equivalence is written now ([Candid/Equiv.lean](Candid/Equiv.lean)), with `equivalent`
+  vectors of its own; the encoding vectors are not.
 - **Elaboration's properties as theorems.** That it is deterministic, that its result
   has the type it was elaborated at, and that it terminates are stated in
   [Spec/TextValues.md](Spec/TextValues.md), Section 5.10. Termination holds by

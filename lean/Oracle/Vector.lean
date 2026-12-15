@@ -66,6 +66,9 @@ inductive Assertion where
   | hash (name : String) (want : FieldId)
   | wellFormed (type : Fixture) (want : Bool)
   | subtype (sub sup : Fixture) (want : Bool)
+  /-- Whether `left` and `right` are the same type (`lean/Spec/Types.md`, Section 3.4).
+  Both are well formed, each in its own table. -/
+  | equivalent (left right : Fixture) (want : Bool)
   /-- `value : src ~> want : dst`, or no such value when `want` is `none`. -/
   | coerce (value : Value) (src dst : Fixture) (want : Option Value)
   /-- `bytes`, deserialised at `types`, are the values `want`, one per type, or are
@@ -225,6 +228,9 @@ def Vector.render (v : Vector) : String :=
     head "wellformed" ++ field "type" t.toJson ++ field "expect" (.bool want) ++ "}"
   | .subtype a b want =>
     head "subtype" ++ field "subtype" a.toJson ++ field "supertype" b.toJson ++
+      field "expect" (.bool want) ++ "}"
+  | .equivalent a b want =>
+    head "equivalent" ++ field "left" a.toJson ++ field "right" b.toJson ++
       field "expect" (.bool want) ++ "}"
   | .coerce v a b want =>
     head "coerce" ++ field "value" (valueToJson v) ++ field "from" a.toJson ++
@@ -459,6 +465,10 @@ def Vector.fromJson? (j : Json) : Except String Vector := do
       expectKeys j ["id", "kind", "subtype", "supertype", "expect"]
       return .subtype (← Fixture.fromJson? (← j.getObjVal? "subtype"))
         (← Fixture.fromJson? (← j.getObjVal? "supertype")) (← (← j.getObjVal? "expect").getBool?)
+    | "equivalent" =>
+      expectKeys j ["id", "kind", "left", "right", "expect"]
+      return .equivalent (← Fixture.fromJson? (← j.getObjVal? "left"))
+        (← Fixture.fromJson? (← j.getObjVal? "right")) (← (← j.getObjVal? "expect").getBool?)
     | "coerce" =>
       expectKeys j ["id", "kind", "value", "from", "to", "expect"]
       return .coerce (← valueFromJson? (← j.getObjVal? "value"))
@@ -560,6 +570,12 @@ def Assertion.disagreement : Assertion → Option String
       let got := decSubtype A B a b
       if got == want then none else some s!"got {relStr got}, want {relStr want}"
     | _, _ => some "a type is malformed, so subtyping is not defined on it"
+  | .equivalent a b want =>
+    match a.check?, b.check? with
+    | some ⟨A, a⟩, some ⟨B, b⟩ =>
+      let got := decEquiv A B a b
+      if got == want then none else some s!"got {got}, want {want}"
+    | _, _ => some "a type is malformed, so equivalence is not defined on it"
   | .coerce v a b want =>
     match a.check?, b.check? with
     | some ⟨A, a⟩, some ⟨B, b⟩ =>
@@ -618,6 +634,26 @@ def Assertion.withinDisagreement : Assertion → Option String
       | some got => if got == want then none
         else some s!"within the limit, got {(expectValuesToJson got).compress}"
       | none => some "the model runs out within its limit"
+  | _ => none
+
+/-! ## Valid on its own
+
+`Did.checkDescriptionIn` checks that each import is valid on its own without reading it
+again, and is claimed to give the answer of `Did.checkDescriptionInByReading`, which reads
+each again as Section 5.3 has it (`checkDescriptionIn_eq`, `Candid/Did/Check.lean`). The
+claim is checked here rather than proved: the same acceptance, and interfaces that agree,
+up to equivalence. -/
+
+/-- Where the two readings of a `did` vector's description differ. -/
+def Assertion.onItsOwnDisagreement : Assertion → Option String
+  | .did text files _ =>
+    match Did.readDescriptionIn files text, (Did.checkDescriptionInByReading files text).toOption with
+    | none, none => none
+    | some _, none => some "accepted, but rejected when each import is read again on its own"
+    | none, some _ => some "rejected, but accepted when each import is read again on its own"
+    | some g, some w =>
+      (interfaceDifference g w.table { table := w.table.raw, types := w.types, service := w.service }).map
+        (s!"reading each import again on its own gives another interface: {·}")
   | _ => none
 
 /-! ## One pass

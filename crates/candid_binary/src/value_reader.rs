@@ -27,7 +27,7 @@ use core::convert::Infallible;
 
 use candid_types::{Composite, FieldId, Primitive, Root, Slot, TypeTable};
 
-use crate::cursor::{Cursor, Pending, Scalar, accepts_null};
+use crate::cursor::{Cursor, Pending, Scalar, accepts_null, fixed_width};
 use crate::error::{DecodeError, Rejection};
 use crate::leb128;
 use crate::reader::Read;
@@ -41,7 +41,22 @@ pub trait Decode<'a>: Sized {
     /// *failure*, which an enclosing `opt` turns into `null`; `Err` if the message is
     /// rejected.
     fn try_decode(reader: ValueReader<'_, 'a>) -> Result<Option<Self>, DecodeError>;
+
+    /// Read a `vec` of this type: what `Vec<T>` does. One element at a time, unless a
+    /// type has a faster way: the fixed-width numbers take all their bytes in one step --
+    /// `u8` as a blob ([`ValueReader::blob`]) -- which is the same answer.
+    fn try_decode_vec(reader: ValueReader<'_, 'a>) -> Result<Option<Vec<Self>>, DecodeError> {
+        reader.vec(Self::try_decode)
+    }
 }
+
+/// A type that decodes from a message of any lifetime, so owns all it holds: what a value
+/// that must outlive its message asks for, as serde's `DeserializeOwned` does.
+///
+/// Every `for<'a> Decode<'a>` type is one, by the impl below; nothing else is.
+pub trait DecodeOwned: for<'a> Decode<'a> {}
+
+impl<T: for<'a> Decode<'a>> DecodeOwned for T {}
 
 /// A `nat`, as the message has it: read it out at the size the receiver wants.
 #[derive(Clone, Copy, Debug)]
@@ -58,10 +73,7 @@ impl Natural<'_> {
 
     /// As a `u64`, if it fits.
     pub fn to_u64(&self) -> Option<u64> {
-        let bytes = self.to_le_bytes();
-        let mut wide = [0; 8];
-        wide.get_mut(..bytes.len())?.copy_from_slice(&bytes);
-        Some(u64::from_le_bytes(wide))
+        leb128::u64_of(self.leb128)
     }
 
     /// As a `u128`, if it fits.
@@ -96,11 +108,11 @@ impl Integer<'_> {
 
     /// As an `i64`, if it fits.
     pub fn to_i64(&self) -> Option<i64> {
-        let bytes = self.to_le_bytes();
-        let negative = bytes.last().is_some_and(|&b| b & 0x80 != 0);
-        let mut wide = [if negative { 0xff } else { 0 }; 8];
-        wide.get_mut(..bytes.len())?.copy_from_slice(&bytes);
-        Some(i64::from_le_bytes(wide))
+        if self.signed {
+            leb128::i64_of(self.leb128)
+        } else {
+            leb128::u64_of(self.leb128).and_then(|n| i64::try_from(n).ok())
+        }
     }
 
     /// As an `i128`, if it fits.
@@ -158,7 +170,7 @@ impl<'r, 'a> ValueReader<'r, 'a> {
     }
 
     /// The receiver's type, unless the method is for another.
-    fn check(&self, fits: bool, method: &'static str) -> Read<()> {
+    fn check(&mut self, fits: bool, method: &'static str) -> Read<()> {
         if fits {
             Ok(())
         } else {
@@ -175,7 +187,7 @@ impl<'r, 'a> ValueReader<'r, 'a> {
     }
 
     /// A type in the receiver's table, under this one.
-    fn child(&self, slot: Slot) -> Read<Root<'r>> {
+    fn child(&mut self, slot: Slot) -> Read<Root<'r>> {
         match self.expected.table().root(slot) {
             Some(root) => Ok(root),
             // Every reference in a checked table resolves.
@@ -266,6 +278,49 @@ impl<'r, 'a> ValueReader<'r, 'a> {
             Some(Scalar::Bool(b)) => Some(b),
             _ => None,
         })
+    }
+
+    /// The value read by `read`, made a `T` by `fit`: for a receiver whose representation
+    /// holds only some of its type's values, as `u128` holds only some `nat`s.
+    ///
+    /// `None` from `fit` rejects the message ([`Rejection::OutOfRange`]), at the value's
+    /// first byte. It is not a failure, which an enclosing `opt` would make `null`: the
+    /// value is of the receiver's type, and the receiver cannot hold it.
+    ///
+    /// ```
+    /// # use candid_binary::ValueReader;
+    /// # fn read(reader: ValueReader<'_, '_>) -> Result<Option<u128>, candid_binary::DecodeError> {
+    /// reader.fit(|r| r.nat(), |n| n.to_u128())
+    /// # }
+    /// ```
+    pub fn fit<U, T>(
+        self,
+        read: impl FnOnce(ValueReader<'_, 'a>) -> Outcome<U>,
+        fit: impl FnOnce(U) -> Option<T>,
+    ) -> Outcome<T> {
+        let at = self.cursor.position();
+        let expected = self.expected;
+        let inner = ValueReader {
+            cursor: &mut *self.cursor,
+            sender: self.sender,
+            value: self.value,
+            expected,
+        };
+        // As every receiver's answer is: an error it made elsewhere rejects this message
+        // too, so dropping it later cannot get the message accepted.
+        let u = read(inner);
+        let Some(u) = self.cursor.returned(u)? else {
+            return Ok(None);
+        };
+        match fit(u) {
+            Some(t) => Ok(Some(t)),
+            None => self.cursor.reader.fail(
+                at,
+                Rejection::OutOfRange {
+                    expected: expected.slot(),
+                },
+            ),
+        }
     }
 
     /// At `nat`.
@@ -423,7 +478,11 @@ impl<'r, 'a> ValueReader<'r, 'a> {
         Ok(same.then_some(()))
     }
 
-    fn mismatch(&self, method: &'static str) -> DecodeError {
+    /// The rejection for a receiver that cannot read a value of this type: one that
+    /// calls a method for another type, or a derived enum handed an alternative its own
+    /// type does not have. It is [`Rejection::ReceiverMismatch`], with `method` for what
+    /// the receiver would have read, and a bug in the receiver, not in the message.
+    pub fn mismatch(mut self, method: &'static str) -> DecodeError {
         match self.check(false, method) {
             Err(e) => e,
             Ok(()) => DecodeError::new(self.cursor.position(), Rejection::EndOfInput),
@@ -493,7 +552,8 @@ impl<'r, 'a> ValueReader<'r, 'a> {
         read: impl FnOnce(ValueReader<'_, 'a>) -> Outcome<T>,
     ) -> Outcome<T> {
         self.cursor.enter()?;
-        let v = read(ValueReader::new(self.cursor, self.sender, value, u)?)?;
+        let v = read(ValueReader::new(self.cursor, self.sender, value, u)?);
+        let v = self.cursor.returned(v)?;
         self.cursor.settle(self.sender)?;
         self.cursor.leave();
         Ok(v)
@@ -536,11 +596,30 @@ impl<'r, 'a> ValueReader<'r, 'a> {
 
     /// At `vec nat8`, all at once, borrowed from the message: what [`ValueReader::vec`]
     /// and [`ValueReader::nat8`] for each would read.
-    pub fn blob(mut self) -> Outcome<&'a [u8]> {
-        self.check(
-            self.composite() == Some(&Composite::Vec(Slot::NAT8)),
-            "blob",
-        )?;
+    pub fn blob(self) -> Outcome<&'a [u8]> {
+        self.fixed_elements(Primitive::Nat8, "blob")
+    }
+
+    /// Whether the receiver's type is `vec q`: where [`ValueReader::fixed_elements`] reads
+    /// what the elements one by one would.
+    pub(crate) fn is_vec_of(&self, q: Primitive) -> bool {
+        self.composite() == Some(&Composite::Vec(Slot::Primitive(q)))
+    }
+
+    /// At `vec q`, of a fixed-width number type `q`: the elements' bytes, all at once,
+    /// borrowed from the message, each as wide as `q`, least significant first. What
+    /// [`ValueReader::vec`] and the method for `q` on each would read, in one step: the
+    /// same values, counted and limited as each would be, and the same rejection at the
+    /// same byte.
+    pub(crate) fn fixed_elements(
+        mut self,
+        q: Primitive,
+        method: &'static str,
+    ) -> Outcome<&'a [u8]> {
+        let Some(width) = fixed_width(q) else {
+            return Err(self.mismatch(method));
+        };
+        self.check(self.is_vec_of(q), method)?;
         let Some(p) = self.value else {
             return Ok(None);
         };
@@ -555,8 +634,9 @@ impl<'r, 'a> ValueReader<'r, 'a> {
             self.cursor.enter()?;
             self.cursor.leave();
         }
-        if t == Slot::NAT8 {
-            return self.cursor.bytes_counted(n).map(Some);
+        // Only `q` coerces to a fixed-width `q`.
+        if t == Slot::Primitive(q) {
+            return self.cursor.elements_counted(n, width).map(Some);
         }
         // Another element type: the empty vector coerces, and no other. The first element
         // would be handed out, and fail.
@@ -629,7 +709,8 @@ impl<'r, 'a> ValueReader<'r, 'a> {
             stall: p.stall + 1,
             failed: false,
         };
-        let value = fields(&mut record)?;
+        let value = fields(&mut record);
+        let value = record.cursor.returned(value)?;
         // A record the receiver gives up on has failed, as one whose field fails has:
         // nothing more of it is read at the receiver's types.
         if value.is_none() {
@@ -688,6 +769,11 @@ impl<'a> RecordReader<'_, 'a> {
         id: FieldId,
         read: impl FnOnce(ValueReader<'_, 'a>) -> Outcome<T>,
     ) -> Outcome<T> {
+        // Once the message is rejected, nothing more is read: not even the fields before
+        // this one, from wherever a dropped error left the decoder.
+        if let Some(e) = self.cursor.reader.rejected() {
+            return Err(e.clone());
+        }
         let Some(k) = self.expected[self.next_expected..]
             .iter()
             .position(|&(f, _)| f == id)
@@ -735,7 +821,8 @@ impl<'a> RecordReader<'_, 'a> {
             });
         };
         self.cursor.enter()?;
-        let v = read(ValueReader::new(self.cursor, self.sender, value, u)?)?;
+        let v = read(ValueReader::new(self.cursor, self.sender, value, u)?);
+        let v = self.cursor.returned(v)?;
         self.cursor.settle(self.sender)?;
         self.cursor.leave();
         if v.is_none() {
@@ -846,7 +933,8 @@ mod tests {
         t: Slot,
         write: impl FnOnce(crate::ValueWriter<'_>) -> Result<(), crate::EncodeError>,
     ) -> Vec<u8> {
-        let mut e = Encoder::new(Header::new(table(entries), vec![t]).unwrap());
+        let header = Header::new(table(entries), vec![t]).unwrap();
+        let mut e = Encoder::new(&header);
         write(e.argument().unwrap()).unwrap();
         e.finish().unwrap()
     }
@@ -973,6 +1061,186 @@ mod tests {
         let empty = message(vec![Composite::Vec(Slot::NAT8)], r(0), |w| w.blob(&[]));
         let blob = read(&empty, &t, r(0), flat, |r| r.blob());
         assert_eq!(blob, Ok(Some(&[][..])));
+    }
+
+    /// Every prefix of `bytes`, at every limit near its size: the elements all at once,
+    /// at `vec q`, read what they do one by one, and reject at the same byte.
+    fn all_at_once_agrees(
+        bytes: &[u8],
+        q: Primitive,
+        one: fn(ValueReader<'_, '_>) -> Outcome<Vec<u8>>,
+    ) {
+        let t = table(vec![Composite::Vec(Slot::Primitive(q))]);
+        let each = |r: ValueReader<'_, '_>| r.vec(one).map(|v| v.map(|v| v.concat()));
+        for cut in 0..=bytes.len() {
+            let bytes = &bytes[..cut];
+            for values in 0..8 {
+                for received in 0..8 {
+                    for depth in 0..2 {
+                        let limits = Limits {
+                            values,
+                            received,
+                            depth,
+                            ..Limits::default()
+                        };
+                        let at_once = read(bytes, &t, r(0), limits, |r| {
+                            r.fixed_elements(q, "test").map(|b| b.map(<[u8]>::to_vec))
+                        });
+                        let one_by_one = read(bytes, &t, r(0), limits, each);
+                        assert_eq!(at_once, one_by_one, "{q:?} {cut} {limits:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fixed_widths_read_all_at_once_as_one_by_one() {
+        let nat8s = message(vec![Composite::Vec(Slot::NAT8)], r(0), |w| {
+            w.blob(&[7, 8, 9])
+        });
+        all_at_once_agrees(&nat8s, Primitive::Nat8, |r| Ok(r.nat8()?.map(|n| vec![n])));
+        let int16s = message(
+            vec![Composite::Vec(Slot::Primitive(Primitive::Int16))],
+            r(0),
+            |w| {
+                let mut v = w.vec(3)?;
+                for i in [-1, 2, 300] {
+                    v.element()?.int16(i)?;
+                }
+                v.finish()
+            },
+        );
+        let int16 = |r: ValueReader<'_, '_>| Ok(r.int16()?.map(|i| i.to_le_bytes().to_vec()));
+        all_at_once_agrees(&int16s, Primitive::Int16, int16);
+        let nat64s = message(
+            vec![Composite::Vec(Slot::Primitive(Primitive::Nat64))],
+            r(0),
+            |w| {
+                let mut v = w.vec(2)?;
+                v.element()?.nat64(u64::MAX)?;
+                v.element()?.nat64(5)?;
+                v.finish()
+            },
+        );
+        let nat64 = |r: ValueReader<'_, '_>| Ok(r.nat64()?.map(|n| n.to_le_bytes().to_vec()));
+        all_at_once_agrees(&nat64s, Primitive::Nat64, nat64);
+        // Elements of another type: they fail, at the same place.
+        all_at_once_agrees(&int16s, Primitive::Nat16, |r| {
+            Ok(r.nat16()?.map(|n| n.to_le_bytes().to_vec()))
+        });
+        all_at_once_agrees(&nat64s, Primitive::Float64, |r| {
+            Ok(r.float64()?.map(|f| f.to_le_bytes().to_vec()))
+        });
+        // And the empty vector, of any type, coerces.
+        let empty = message(vec![Composite::Vec(Slot::TEXT)], r(0), |w| {
+            w.vec(0)?.finish()
+        });
+        all_at_once_agrees(&empty, Primitive::Nat64, nat64);
+    }
+
+    /// `leb`, a whole number, in `groups` groups: its last group's sign, or zeros, repeated.
+    fn padded(leb: &[u8], groups: usize, signed: bool) -> Vec<u8> {
+        let last = leb[leb.len() - 1];
+        let fill = if signed && last & 0x40 != 0 { 0x7f } else { 0 };
+        let mut out = leb.to_vec();
+        while out.len() < groups {
+            let end = out.len() - 1;
+            out[end] |= 0x80;
+            out.push(fill);
+        }
+        out
+    }
+
+    #[test]
+    fn numbers_read_in_place_as_the_long_way() {
+        // The long way: the number's bytes, then whether they fit.
+        let u64_the_long_way = |n: &Natural<'_>| {
+            let bytes = n.to_le_bytes();
+            let mut wide = [0; 8];
+            wide.get_mut(..bytes.len())?.copy_from_slice(&bytes);
+            Some(u64::from_le_bytes(wide))
+        };
+        let i64_the_long_way = |i: &Integer<'_>| {
+            let bytes = i.to_le_bytes();
+            let negative = bytes.last().is_some_and(|&b| b & 0x80 != 0);
+            let mut wide = [if negative { 0xff } else { 0 }; 8];
+            wide.get_mut(..bytes.len())?.copy_from_slice(&bytes);
+            Some(i64::from_le_bytes(wide))
+        };
+        let mut shortest: Vec<(Vec<u8>, bool)> = Vec::new();
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut edges = vec![
+            0,
+            1,
+            63,
+            64,
+            127,
+            128,
+            (1 << 63) - 1,
+            1 << 63,
+            u64::MAX - 1,
+            u64::MAX,
+        ];
+        for _ in 0..200 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            edges.push(state >> (state % 64));
+        }
+        for n in edges {
+            let mut leb = Vec::new();
+            leb128::write_unsigned(&mut leb, n);
+            shortest.push((leb, false));
+            for i in [n as i64, (n as i64).wrapping_neg(), !(n as i64)] {
+                let mut leb = Vec::new();
+                leb128::write_signed(&mut leb, i);
+                shortest.push((leb, true));
+            }
+        }
+        // Just past 64 bits, either way.
+        for (le, signed) in [
+            (&[0, 0, 0, 0, 0, 0, 0, 0, 1][..], false),
+            (&[0, 0, 0, 0, 0, 0, 0, 0x80, 0][..], true),
+            (
+                &[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f, 0xff][..],
+                true,
+            ),
+        ] {
+            let mut leb = Vec::new();
+            if signed {
+                leb128::write_signed_bytes(&mut leb, le);
+            } else {
+                leb128::write_unsigned_bytes(&mut leb, le);
+            }
+            shortest.push((leb, signed));
+        }
+        let mut lebs = Vec::new();
+        for (leb, signed) in &shortest {
+            for groups in leb.len()..=15 {
+                let long = padded(leb, groups, *signed);
+                // Each group from bit 63 up with a bit flipped: wider, or not, either way.
+                for k in 9..long.len() {
+                    for bit in [0x01, 0x40] {
+                        let mut flipped = long.clone();
+                        flipped[k] ^= bit;
+                        lebs.push(flipped);
+                    }
+                }
+                lebs.push(long);
+            }
+        }
+        for leb in &lebs {
+            let natural = Natural { leb128: leb };
+            assert_eq!(natural.to_u64(), u64_the_long_way(&natural), "{leb:02x?}");
+            for signed in [false, true] {
+                let integer = Integer {
+                    leb128: leb,
+                    signed,
+                };
+                assert_eq!(integer.to_i64(), i64_the_long_way(&integer), "{leb:02x?}");
+            }
+        }
     }
 
     /// A `nat`, then `extra`, read at `type R = opt R`.
@@ -1501,8 +1769,8 @@ mod tests {
 
     #[test]
     fn after_a_failed_argument_nothing_more_is_read() {
-        let mut e =
-            Encoder::new(Header::new(TypeTable::default(), vec![Slot::NAT, Slot::NAT]).unwrap());
+        let header = Header::new(TypeTable::default(), vec![Slot::NAT, Slot::NAT]).unwrap();
+        let mut e = Encoder::new(&header);
         e.argument().unwrap().nat(&[1]).unwrap();
         e.argument().unwrap().nat(&[2]).unwrap();
         let bytes = e.finish().unwrap();
@@ -1515,6 +1783,189 @@ mod tests {
         assert_eq!(second, Ok(None));
         assert_eq!(d.finish(), Ok(()));
     }
+
+    #[test]
+    fn after_an_error_every_call_returns_it() {
+        let header = Header::new(TypeTable::default(), vec![Slot::NAT, Slot::NAT]).unwrap();
+        let mut e = Encoder::new(&header);
+        e.argument().unwrap().nat(&[1]).unwrap();
+        e.argument().unwrap().nat(&[2]).unwrap();
+        let bytes = e.finish().unwrap();
+        let none = TypeTable::default();
+        let nat = none.root(Slot::NAT).unwrap();
+        let number = |r: ValueReader<'_, '_>| Ok(r.nat()?.and_then(|n| n.to_u64()));
+        // The receiver errs without reading its value, so the decoder is in front of it.
+        let mut d = Decoder::new(&bytes).unwrap();
+        let first = d.argument_with(nat, |r| r.text()).unwrap_err();
+        assert!(matches!(
+            first.rejection(),
+            Rejection::ReceiverMismatch { .. }
+        ));
+        assert_eq!(d.argument_with(nat, number), Err(first.clone()));
+        assert_eq!(d.argument_with(nat, number), Err(first.clone()));
+        assert_eq!(d.finish(), Err(first));
+        // An undefined argument is returned once the rest is read, and then again.
+        let bytes = message(vec![], Slot::NAT, |w| w.nat(&[5]));
+        let receiver = table(vec![Composite::Opt(r(0))]);
+        let infinite = receiver.root(r(0)).unwrap();
+        let mut d = Decoder::new(&bytes).unwrap();
+        let first = d
+            .argument_with(infinite, |r| r.opt(|_| Ok(Some(()))))
+            .unwrap_err();
+        assert_eq!(first.rejection(), &Rejection::InfiniteOption);
+        let null = none.root(Slot::NULL).unwrap();
+        assert_eq!(d.argument_with(null, |r| r.null()), Err(first.clone()));
+        assert_eq!(d.finish(), Err(first));
+    }
+
+    #[test]
+    fn an_error_a_receiver_drops_still_rejects_the_message() {
+        // A `nat` cut short, which a receiver reads and then answers `0` regardless.
+        let bytes = b"DIDL\x00\x01\x7d\x80";
+        let none = TypeTable::default();
+        let nat = none.root(Slot::NAT).unwrap();
+        let mut d = Decoder::new(bytes).unwrap();
+        let got = d.argument_with(nat, |r| {
+            let _ = r.nat();
+            Ok(Some(0))
+        });
+        let e = got.unwrap_err();
+        assert_eq!((e.position(), e.rejection()), (7, &Rejection::EndOfInput));
+        assert_eq!(d.finish(), Err(e));
+        // Inside a record, every field after the dropped error gets it again.
+        let pair = vec![Composite::Record(vec![
+            (FieldId::new(0), Slot::NAT),
+            (FieldId::new(1), Slot::NAT),
+        ])];
+        let bytes = message(pair.clone(), r(0), |w| {
+            let mut rec = w.record()?;
+            rec.field(FieldId::new(0))?.nat(&[1])?;
+            rec.field(FieldId::new(1))?.nat(&[2])?;
+            rec.finish()
+        });
+        let receiver = table(pair);
+        let mut errors = Vec::new();
+        let got = read(&bytes, &receiver, r(0), Limits::default(), |r| {
+            r.record(|fields| {
+                if let Err(e) = fields.field(FieldId::new(0), |v| v.text()) {
+                    errors.push(e);
+                }
+                // Even an error of the receiver's own, a field its type lacks.
+                if let Err(e) = fields.field(FieldId::new(5), |v| v.null()) {
+                    errors.push(e);
+                }
+                let second = fields.field(FieldId::new(1), |v| v.nat().map(|n| n.map(drop)));
+                errors.push(second.clone().unwrap_err());
+                second
+            })
+        });
+        assert!(matches!(
+            errors[0].rejection(),
+            Rejection::ReceiverMismatch { .. }
+        ));
+        assert_eq!(errors, vec![errors[0].clone(); 3]);
+        assert_eq!(got, Err(errors[0].clone()));
+        // Not even the sender's fields before the one asked for are read: field 1, which
+        // the receiver lacks, is not skipped from the middle of field 0.
+        let three = vec![Composite::Record(vec![
+            (FieldId::new(0), Slot::NAT),
+            (FieldId::new(1), Slot::NAT),
+            (FieldId::new(2), Slot::NAT),
+        ])];
+        let bytes = message(three, r(0), |w| {
+            let mut rec = w.record()?;
+            for (i, n) in [1, 2, 3].into_iter().enumerate() {
+                rec.field(FieldId::new(i as u32))?.nat(&[n])?;
+            }
+            rec.finish()
+        });
+        let receiver = table(vec![Composite::Record(vec![
+            (FieldId::new(0), Slot::NAT),
+            (FieldId::new(2), Slot::NAT),
+        ])]);
+        let got = read(&bytes, &receiver, r(0), Limits::default(), |r| {
+            r.record(|fields| {
+                let first = fields.field(FieldId::new(0), |v| v.text()).unwrap_err();
+                let at = fields.cursor.position();
+                let third = fields.field(FieldId::new(2), |v| v.nat().map(|n| n.map(drop)));
+                assert_eq!((third, fields.cursor.position()), (Err(first), at));
+                Ok(Some(()))
+            })
+        });
+        assert!(matches!(
+            got.unwrap_err().rejection(),
+            Rejection::ReceiverMismatch { .. }
+        ));
+    }
+
+    #[test]
+    fn an_error_from_elsewhere_rejects_the_message() {
+        // An error from another decoder, which a receiver returns without reading its value.
+        let foreign = Decoder::new(b"xxxx").unwrap_err();
+        let pair = vec![Composite::Record(vec![
+            (FieldId::new(0), Slot::NAT),
+            (FieldId::new(1), Slot::NAT),
+        ])];
+        let header = Header::new(table(pair.clone()), vec![r(0), Slot::NAT]).unwrap();
+        let mut e = Encoder::new(&header);
+        let mut rec = e.argument().unwrap().record().unwrap();
+        rec.field(FieldId::new(0)).unwrap().nat(&[1]).unwrap();
+        rec.field(FieldId::new(1)).unwrap().nat(&[2]).unwrap();
+        rec.finish().unwrap();
+        e.argument().unwrap().nat(&[3]).unwrap();
+        let bytes = e.finish().unwrap();
+        let receiver = table(pair);
+        let record = receiver.root(r(0)).unwrap();
+        let nat = receiver.root(Slot::NAT).unwrap();
+        let number = |r: ValueReader<'_, '_>| Ok(r.nat()?.and_then(|n| n.to_u64()));
+        // As an argument's answer.
+        let mut d = Decoder::new(&bytes).unwrap();
+        let got = d.argument_with(record, |_| Err::<Option<()>, _>(foreign.clone()));
+        assert_eq!(got, Err(foreign.clone()));
+        assert_eq!(d.argument_with(nat, number), Err(foreign.clone()));
+        assert_eq!(d.finish(), Err(foreign.clone()));
+        // As a field's, which the record's receiver drops.
+        let mut d = Decoder::new(&bytes).unwrap();
+        let mut second = None;
+        let got = d.argument_with(record, |r| {
+            r.record(|fields| {
+                let _ = fields.field(FieldId::new(0), |_| Err::<Option<()>, _>(foreign.clone()));
+                second = Some(fields.field(FieldId::new(1), number));
+                Ok(Some(()))
+            })
+        });
+        assert_eq!(second, Some(Err(foreign.clone())));
+        assert_eq!(got, Err(foreign.clone()));
+        assert_eq!(d.finish(), Err(foreign.clone()));
+        // As a record's, or an element's, which the argument's receiver drops.
+        let nats = vec![Composite::Vec(Slot::NAT)];
+        let vector = message(nats.clone(), r(0), |w| {
+            let mut v = w.vec(2)?;
+            v.element()?.nat(&[1])?;
+            v.element()?.nat(&[2])?;
+            v.finish()
+        });
+        let nats = table(nats);
+        let cases: [(&[u8], Root<'_>, Reading<'_>); 2] = [
+            (&bytes, record, &|r| {
+                let _ = r.record(|_| Err::<Option<()>, _>(foreign.clone()));
+            }),
+            (&vector, nats.root(r(0)).unwrap(), &|r| {
+                let _ = r.vec(|_| Err::<Option<()>, _>(foreign.clone()));
+            }),
+        ];
+        for (bytes, at, reading) in cases {
+            let mut d = Decoder::new(bytes).unwrap();
+            let got = d.argument_with(at, |r| {
+                reading(r);
+                Ok(Some(()))
+            });
+            assert_eq!(got, Err(foreign.clone()));
+            assert_eq!(d.finish(), Err(foreign.clone()));
+        }
+    }
+
+    type Reading<'f> = &'f dyn Fn(ValueReader<'_, '_>);
 
     #[test]
     fn trailing_bytes_are_rejected() {

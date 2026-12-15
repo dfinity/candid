@@ -30,9 +30,9 @@ unknown-git = "deny"
 # RustSec advisories (https://rustsec.org). Vulnerabilities always fail.
 # cargo-deny's default scope for unmaintained and unsound crates, "workspace",
 # flags only direct dependencies of workspace members. The satellite
-# workspaces (tools/ui, rust/bench, rust/candid/fuzz, conformance/) use candid
-# as a path dependency, not as a member, so that default would hide everything
-# that reaches them through candid.
+# workspaces (crates/bench, tools/ui, rust/bench, rust/candid/fuzz,
+# conformance/) use candid as a path dependency, not as a member, so that
+# default would hide everything that reaches them through candid.
 [advisories]
 unmaintained = "all"
 unsound = "all"

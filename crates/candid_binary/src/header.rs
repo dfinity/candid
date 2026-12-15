@@ -97,6 +97,36 @@ impl Header {
     }
 }
 
+/// A header and its bytes, written once: for writing many messages of the header's
+/// types, each of which copies the bytes ([`Encoder::with_written_header`]) rather than
+/// writing the header again.
+///
+/// [`Encoder::with_written_header`]: crate::Encoder::with_written_header
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct WrittenHeader {
+    header: Header,
+    bytes: Vec<u8>,
+}
+
+impl WrittenHeader {
+    /// `header`, written.
+    pub fn new(header: Header) -> Self {
+        let mut bytes = Vec::new();
+        header.encode(&mut bytes);
+        WrittenHeader { header, bytes }
+    }
+
+    /// The header.
+    pub fn header(&self) -> &Header {
+        &self.header
+    }
+
+    /// Its bytes: what every message of it starts with.
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+}
+
 /// A length, as LEB128 writes it. A `usize` always fits in a `u64` on the targets Rust
 /// supports.
 fn length(n: usize) -> u64 {

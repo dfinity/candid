@@ -39,12 +39,13 @@ mod error;
 mod header;
 mod leb128;
 mod reader;
+mod standard;
 mod value_reader;
 mod writer;
 
 pub use decoder::{Decoder, Limits};
 pub use encoder::Encoder;
 pub use error::{DecodeError, EncodeError, Rejection, UnresolvedArgument};
-pub use header::Header;
-pub use value_reader::{Decode, Integer, Natural, RecordReader, ValueReader};
+pub use header::{Header, WrittenHeader};
+pub use value_reader::{Decode, DecodeOwned, Integer, Natural, RecordReader, ValueReader};
 pub use writer::{Encode, RecordWriter, ValueWriter, VecWriter};

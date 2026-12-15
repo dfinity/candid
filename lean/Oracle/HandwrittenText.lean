@@ -264,44 +264,4 @@ def textChecks : List Vector :=
   textLexChecks ++ textIntChecks ++ textFloatChecks ++ textRoundingChecks ++ textDecimalRoundingChecks ++ textTextChecks ++ textOptVecChecks ++
   textRecordChecks ++ textMiscChecks ++ textAnnotationChecks ++ textArgumentChecks
 
-/-! ## Type equivalence (Section 5.1)
-
-`decEquiv` is only reached through annotations, and an annotation's type is written
-out in full, so its table never has a cycle: no vector meets a reference pair twice.
-These check the procedure directly on recursive tables, where it has to assume a pair
-it meets again, and still discharge the obligations left beside it. -/
-
-/-- `type S = record { next : S; extra : a }` unrolled across two entries, with
-`extra : b` in the second. -/
-def twoCycleWith (a b : Slot) : Fixture :=
-  { table := { entries := #[ recordOf [("next", .ref 1), ("extra", a)],
-                             recordOf [("next", .ref 0), ("extra", b)] ] }
-    root := .ref 0 }
-
-def equivOf? (a b : Fixture) : Option Bool := do
-  let ⟨A, x⟩ ← a.check?
-  let ⟨B, y⟩ ← b.check?
-  return decEquiv A B x y
-
-def equivFacts : List (String × Bool) :=
-  [ ("a self-loop is equivalent to itself", equivOf? selfLoop selfLoop == some true)
-  , ("a self-loop is equivalent to the same type over two entries",
-      equivOf? selfLoop twoCycle == some true)
-  , ("and the other way round", equivOf? twoCycle selfLoop == some true)
-  , ("a recursive record is equivalent to its unrolling",
-      equivOf? (selfLoopWith nat) (twoCycleWith nat nat) == some true)
-  , ("not when a field beside the cycle differs",
-      equivOf? (selfLoopWith nat) (selfLoopWith int) == some false)
-  , ("not when it differs only in the second unrolling",
-      equivOf? (selfLoopWith nat) (twoCycleWith nat int) == some false)
-  , ("and the other way round",
-      equivOf? (twoCycleWith nat int) (selfLoopWith nat) == some false)
-  , ("not with a field the other lacks", equivOf? (selfLoopWith nat) selfLoop == some false)
-  , ("subtypes both ways are not equivalent: record {} and record { a : opt nat }",
-      (equivOf? (entry (.record [])) (close do intern (recordOf [("a", ← intern (.opt nat))])))
-        == some false) ]
-
-def equivViolations : List String :=
-  equivFacts.filterMap fun (name, ok) => if ok then none else some s!"type equivalence: {name}"
-
 end Oracle

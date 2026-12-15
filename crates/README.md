@@ -1,19 +1,23 @@
 # `crates/` — redesigned Rust implementation
 
-**Status: `candid_types`, `candid_binary` and `candid_value` started.** In a workspace of their own
+**Status: `candid_types`, `candid_binary`, `candid_value` and the `candid` facade started.** In a workspace of their own
 ([Cargo.toml](Cargo.toml)):
 
 - `candid_types`: the type language of [lean/Candid/Types.lean](../lean/Candid/Types.lean)
-  and [Hash.lean](../lean/Candid/Hash.lean), and the subtyping of
+  and [Hash.lean](../lean/Candid/Hash.lean), the equivalence of
+  [Equiv.lean](../lean/Candid/Equiv.lean), and the subtyping of
   [Subtype.lean](../lean/Candid/Subtype.lean);
 - `candid_binary`: messages, from [Wire.lean](../lean/Candid/Wire.lean) and
   [DecodeAt.lean](../lean/Candid/DecodeAt.lean): written, and read at the receiver's
   types, which is coercion;
 - `candid_value`: the dynamic value of [Value.lean](../lean/Candid/Value.lean), which
   `candid_binary` writes and reads;
+- `candid`: the facade. `CandidType` and the `TypeBuilder` it adds types to, for
+  Rust's own types and through `#[derive(CandidType)]`; and argument lists, written and
+  read;
 - `conformance_tests`: not a library, but the one test that reads
   [conformance/vectors/](../conformance/vectors/) and asks each crate what it can answer:
-  the `hash`, `wellformed` and `subtype` vectors, every table the other vectors promise
+  the `hash`, `wellformed`, `equivalent` and `subtype` vectors, every table the other vectors promise
   is well formed, every `decode` vector's message read at its types, every `coerce`
   vector written at `from` and read at `to` -- alone and in context -- and every value in
   a vector written at its type, giving back the vector's bytes where nothing was coerced.
@@ -50,7 +54,7 @@ candid_binary     Binary.md. Encoding, and decoding at the receiver's types -- w
    ├───────────────────────────┐
 candid_value                candid (facade) + derive macro
    Types.md, Section 4:     CandidType trait, native decode trait (no serde),
-   the dynamic value        Encode!/Decode!
+   the dynamic value        argument lists
                                ↑
 candid_syntax     Did.md + TextValues.md. One lexer; .did parsing, imports and type
                   checking; value text and printing; spans, diagnostics.
@@ -171,9 +175,13 @@ the answer only once the rest of the message is read, as `decodeAt` has it: an e
 the bytes after it, or a limit they run into, comes first. A
 failure an `opt` does not absorb rejects the message too; `Decoder::argument`'s caller
 gets it as `Ok(None)` and the facade turns it into an error naming the argument.
+The first `Err` decides the message, even when a receiver drops it, or returns one of its
+own from elsewhere: the decoder returns it from every later call, `finish` among them,
+and hands out no more readers.
 
-**Fast paths are specialisations.** `vec nat8` read into a `&[u8]` or `Vec<u8>`, and
-text read into a `&str`, take the bytes in one step. They are the general path with
+**Fast paths are specialisations.** `vec nat8` read into a `&[u8]` or `Vec<u8>`, a
+`vec` of another fixed-width number read into a `Vec` of it, and text read into a
+`&str`, take the bytes in one step. They are the general path with
 the loop unrolled, covered by the same vectors (CLAUDE.md, anti-pattern 6): the same
 values counted, the same depth checked, and the same error at the same byte.
 
@@ -211,7 +219,8 @@ As built: `writer.null()` is the one `null` of `candid_value`, written as its ty
 `writer.opt()` is the present one. `nat` and `int` are given as their bytes
 (`writer.nat(&n.to_le_bytes())`), so `candid_binary` needs no big-number crate. A
 `vec nat8` can be written whole, with `writer.blob(bytes)`, which writes the bytes
-`writer.vec(len)` and a `nat8` each would. And every value handed out is written: each
+`writer.vec(len)` and a `nat8` each would; a slice of another fixed-width number is
+written whole the same way. And every value handed out is written: each
 writer knows how many values were owed when it was made, so a writer dropped unwritten,
 or one whose error was ignored, is found by the writer around it at its next call, and
 the message cannot be finished (`EncodeError::Unfinished`). That takes one counter, not a
@@ -273,13 +282,19 @@ All are resource limits (Binary.md, Section 9), with defaults generous for any r
 message. Only `values` is the model's; the others Lean does not have, and the
 differential test turns them off. What they bound, as measured:
 
-- **A receiver nests on the call stack.** Reading at the receiver's types recurses: for
-  `candid_value` on wasm32, about 450 bytes of stack a level, whatever the shape. A Rust
-  canister's stack is 1 MiB by default, so the default `depth` of 1024 takes under half
-  of it and leaves the rest to the canister; with no limit, a value about 2,300 deep
-  traps. 0.10 has no limit on Wasm, and traps at 2,500 to 3,000 levels, reading or
-  skipping. A message nested deeper than 1024 and shallower than that is the one 0.10
-  decodes and the rewrite rejects.
+- **A receiver nests on the call stack.** Reading at the receiver's types recurses. On
+  wasm32, a derived type takes about 176 bytes of stack a level, and `candid_value`
+  from 300 to 410, the most for records in records. A Rust canister's stack is 1 MiB by
+  default, so the default `depth` of 1024 takes under half of it at worst, and leaves
+  the rest to the canister. With no limit, records about 2,400 deep, read as `Value`s,
+  trap, and so does a derived list about 2,700 long, an `opt` and a record an element.
+  0.10 has no limit on Wasm: its derived list traps between 2,000 and 3,000 long, and
+  its `IDLValue` list between 1,000 and 1,500. What keeps the frames small: a
+  `DecodeError` is one pointer, so the `Result` each level returns is small, and a
+  `Value` boxes its principals: inline, a principal would make every `Value` more than
+  30 bytes. A
+  message nested deeper than 1024 and shallower than those is one 0.10 decodes and the
+  rewrite rejects, unless the receiver raises the limit.
 - **Skipping keeps a stack on the heap.** Skipping is a loop over a stack of what is
   left to read: an entry for each level still open, 48 bytes on a 64-bit target. With
   only `values` to bound it, a message of 11 KB -- records whose values take no bytes,
@@ -357,6 +372,181 @@ not yet proved.
    a vector byte by byte where `Value` takes a blob -- which must not change the bytes
    read, the rejections or the count, and must get the answer that follows from `Value`'s.
    The costs are measured, and bounded, in [Limits](#limits).
+5. The facade, `candid`, and the derive. Before it, a `Decoder` that has returned an
+   `Err` returns it again on every later call, rather than reading on from the middle
+   of a value: the facade wraps the decoder, and must not be able to reach that state.
+   Then, each its own PR:
+
+   1. `CandidType`: `Encode` and `intern_type`, which adds the type to a table the
+      caller passes in, so that derivation is a pure function ([CLAUDE.md](CLAUDE.md),
+      anti-pattern 2): recursion goes through the table's indices, and a type's entries
+      do not depend on what was derived before it. Implemented for the standard types --
+      the integers, `bool`, `String` and `&str`, `Vec`, `Option`, `Box`, tuples,
+      `Principal` -- and with a native spelling for `blob`. Checked: each type's table is
+      equivalent to the type written by hand (`lean/Spec/Types.md`, Section 5, the same
+      infinite tree), and every vector whose value has a Rust type decodes into it and
+      encodes back.
+
+      As built: `intern_type` takes a `TypeBuilder`, not a `RawTypeTable`. The builder
+      shares equal entries, and gives each `TypeKey` one entry, reserved before its parts
+      are built, which is how a recursive type refers to itself. A key is a path and the
+      slots of the type's generic arguments, interned first: no `TypeId`, so a type with
+      lifetimes needs no `'static` stand-in. `Encode` and `Decode` for Rust's own types are
+      in `candid_binary`, which owns the traits, `Principal`'s behind its `ic_principal`
+      feature, since that crate is not `no_std`. `Nat` and `Int` are in `candid_value`.
+      `u128` and `i128` are `nat` and `int`, and `usize` and `isize` are `nat64` and `int64`
+      on every target, as in 0.10. Each holds only some of its type's values -- `usize`
+      on wasm32 -- and reads the others through `ValueReader::fit`, which rejects the
+      message (`Rejection::OutOfRange`): the value is of the receiver's type, so it is not
+      a failure, which an enclosing `opt` would make `null`, and not the message's fault,
+      like `ReceiverMismatch`. The hand-written vectors have numbers just past 128 bits
+      for it. Wherever a
+      `decode` or `coerce` vector's argument has the type of one of some thirty Rust types,
+      `conformance_tests` reads it again as that type, and requires `Value`'s answer,
+      rejections and their bytes included, or `OutOfRange` where the type cannot hold the
+      value `Value` reads. No vector's type is a tuple's, so tuples are
+      checked by the facade's own tests.
+   2. `#[derive(CandidType)]` for structs and enums: `Encode`, `Decode` and
+      `intern_type`, with the attributes 0.10 has that are still wanted -- `rename`,
+      and `#[candid(with = "...")]` for a foreign type
+      ([Foreign types get an adapter](#foreign-types-get-an-adapter-not-a-serde-bridge)).
+      A derived `Decode` calls the reader's methods for its type and nothing more, so it
+      is a receiver like `Value`: checked by reading each differential case as a
+      derived type wherever the case's receiver has one, against `Value`'s answer.
+
+      As built: a new crate, `candid_derive`, which the facade re-exports, with the
+      items its code names. Attributes are read from `#[candid(...)]` only -- `rename`,
+      `with` and `crate` -- and `#[serde(...)]` is not read, so a rename moves when code
+      migrates. A field's id is `candid_types::hash_field_name`'s, computed by the
+      macro, which sorts the fields and rejects two with one id. The shapes are 0.10's:
+      a struct with one unnamed field is that field's type, a unit struct and a unit
+      variant are `null`, and a variant with one unnamed field is that field's type.
+      A newtype has no entry of its own unless it refers to itself, as
+      `struct Tree(Vec<Tree>)` does: `TypeBuilder::alias` reserves one only then. A
+      derived type's key is its path, name and the line and column of its definition,
+      so two types of one name in two functions of one module have two -- unless one
+      `macro_rules!` invocation writes both, the two are one type from two versions of
+      one crate, or a generic type's Candid type depends on more than its arguments'
+      Candid types, as `TypeKey`'s docs say. A derived
+      enum read at a type with an alternative it lacks -- a type that is not its own --
+      rejects the message as `ReceiverMismatch`, through the now public
+      `ValueReader::mismatch`. Checked: types against hand-written ones in the facade's
+      tests, and twenty-one derived types, of the record and variant types the vectors
+      use, read wherever a `decode` or `coerce` vector's argument has their type,
+      against `Value`'s answer. The differential cases are read as Rust types too, but
+      their receivers' field ids are 0 to 5, so few have a derived type's type.
+   3. The calls: encoding and decoding an argument list, with the options in a config
+      struct, not the function's name (CLAUDE.md, anti-pattern 4); `DecodeOwned`; an
+      error that names the argument a failure is in. Benchmarked against 0.10 with
+      the canbench suite of `rust/bench`, which counts Wasm instructions.
+
+      A list's types -- its table, and the header a message of it starts with -- are
+      built once for each list, not once for each message. Building them costs more
+      than writing a small message's values, and they depend only on the Rust types, so
+      one kept is the same as one built again; what keeps them is the caller, as a
+      canister keeps one for each of its methods' lists, never a global cache
+      ([CLAUDE.md](CLAUDE.md), anti-pattern 2).
+
+      As built: an argument list is a tuple, `()` for none (`ArgumentList`, and
+      `DecodeArgumentList<'a>` to read one). `ArgumentTypes<A>` builds a list's types
+      once and keeps them, with the `Limits` a message is read within, set by
+      `with_limits`: so the options are a struct, not a family of functions.
+      `encode_arguments` and `decode_arguments` build them for one message. An `Encoder`
+      borrows its header, and kept types keep theirs written, as a `WrittenHeader`, whose
+      bytes each message copies: so a message of kept types costs only its values. A failure is
+      `ArgumentError::DoesNotCoerce`, naming the argument, once the rest of the message
+      is read and found well formed: a rejection after it is the answer instead, as
+      `decodeAt` has it. `DecodeOwned` is `candid_binary`'s, beside `Decode`. Checked:
+      wherever a vector's receiver is one argument of a Rust type's type,
+      `conformance_tests` reads the message again through `ArgumentTypes` for that type,
+      at the Rust type's own table, and requires `Value`'s answer. The benchmarks are
+      `bench/`, `rust/bench`'s suite in the facade, run with `canbench` there. Against
+      0.10: decoding records, variants and options takes 25 to 60% fewer instructions,
+      and references 99% fewer; 1,000 small messages take 16 times fewer to write and 4
+      times fewer to read, with kept types. A `vec` of fixed-size numbers is read in one
+      step, with 85 to 89% fewer instructions. A `Nat` or `Int` that fits 64 bits is written
+      with no allocation, as is a `u128` or `i128`, and read with no buffer besides
+      the number's own storage. Writing
+      takes more than 0.10's: records and variants 30% to 2.5 times more, `vec nat` 65%
+      more, and a `vec` of fixed-size numbers 25% to 3.5 times more. That is the
+      writer's work for each value -- its type checked against the table, and the values
+      owed counted -- in calls the compiler does not fold: what is left to make faster,
+      and a design question, not a fix. The suite's two lists of 2,048, 4,096 levels
+      deep, raise `Limits::depth` to be read ([Limits](#limits)).
+
+   `candid_method` and `export_service` are not in this step. They need another way to
+   gather a service's methods than state shared between macro expansions
+   ([The derive crate](#the-derive-crate)), which is a design note first.
+6. `candid_syntax`: one lexer; `.did` descriptions, with imports and type checking; and
+   values as text, parsed and printed. Checked by the `did` and `parse` vectors, which
+   the model writes already, `test/*.test.did`'s among them.
+
+   A transcription of `lean/Candid/Text/` and `lean/Candid/Did/`, module by module:
+   `lex` (`Text/Lex.lean`), the syntax of types (`Text/Parse.lean`), descriptions
+   (`Did/Parse.lean`), imports (`Did/Import.lean`), the interface (`Did/Check.lean` and
+   `Text/Flatten.lean`), and values (`Text/Parse.lean` and `Text/Elaborate.lean`). The
+   syntax trees are private; what is public is what they mean -- an `Interface`, the
+   type each name denotes and the service's, in one `TypeTable` -- and the errors, each
+   with the span of text it is about. Field names are not in the `Interface`, which has
+   field ids, as `Composite` does; `candid_bindgen` will need them, and how it gets them
+   is decided there. `TypeEnv` is the name-keyed environment of definitions, as reserved
+   below. Each its own PR:
+
+   1. Descriptions without imports. Checked by every `did` vector that has no `files`.
+   2. Imports, read through a trait the caller implements, so that the tests read a
+      vector's `files` from memory, and a tool reads from disk, confined to a directory.
+      `Limits` bounds how many descriptions an import graph has, and how deep it is.
+      Checked by the `did` vectors with `files`.
+   3. Values as text: parsing, and elaboration at the receiver's types into a
+      `candid_value::Value`. Checked by every `parse` vector. Then inference: the types
+      of text read without any, which `didc` needs and the spec leaves out
+      (`lean/Spec/TextValues.md`, Section 1.1). It gives types, and the text is then
+      elaborated at them as at any others, so there is one way to read a value.
+   4. Printing values as text, and types and interfaces as descriptions. Checked by
+      reading back: every value of a `parse`, `decode` or `coerce` vector, printed, reads
+      back as itself at its type, but a NaN, which no literal denotes
+      (`lean/Spec/TextValues.md`, Appendix B.3); and every interface of a `did` vector,
+      printed, reads back as an equivalent one.
+   5. `bench/` reads `rust/bench`'s `.did` text.
+
+   As built so far: descriptions, with imports. The lexer is a loop over the bytes, and
+   keeps a number's digits rather than its value, so that a long literal costs nothing
+   until something needs its value. The parser is recursive descent, as Lean's is,
+   bounded by `Limits::depth`: on x86-64 a level of `func` takes about 1,150 bytes of
+   stack, the most, so the default of 256 takes under 300 KiB. Productivity marks each
+   name as its chain is followed, so a chain of 100,000 names is checked in linear time,
+   where following each afresh, as Lean does with fuel, is quadratic
+   (`lean/Spec/Did.md`, Section 8). `read_description_file` reads through `Files`,
+   implemented for a closure and a map, and, with the `std` feature, by `Directory`,
+   which reads nothing outside its root, symbolic links included. `read_description`
+   reads text as `main.did`, alone. Loading keeps its chain of imports on the heap, and
+   `Limits::descriptions` bounds the graph, at 256. Each text takes its own range of
+   offsets, so an error in the expansion, which mixes several descriptions' definitions,
+   names the description it is in, by `ReadError::path`. Errors come in the model's
+   order: parsing; expansion, which rejects a name neither a description nor its imports
+   define, then an `import service` the spec rejects, and a service declaration that is
+   not a service; then the check, which rejects repeated names, primitive names, each
+   name's chain in the order defined, then well-formedness, whose error points at the
+   malformed entry as written.
+
+   Which descriptions each reaches is a row of bits, built in one pass, where the model
+   walks the graph for each question: the same sets, found faster. And each import that
+   declares a service must be valid on its own: read as written, that is reading each
+   again, expanding and checking its imports, which took over two minutes on 256
+   descriptions that each `import service` all the later ones. Once the expansion is
+   accepted, only an import's own service declaration can fail on its own -- everything
+   else in it the expansion has checked -- so the model, `checkDescriptionIn`, flattens
+   each beside the expansion's types and checks them once, and Rust transcribes it: the
+   same graph takes 155 ms. The rule as written stays in Lean as
+   `checkDescriptionInByReading`, and `checkDescriptionIn_eq`, that the two agree, is
+   stated in `lean/Candid/Did/Check.lean` and checked by `lake exe oracle` over every
+   `did` vector, as `decodeAt_eq` is. Three `did` vectors were added, which no earlier
+   one told apart: methods merged twice in a description imported plainly, and
+   `import service` beside, or behind, a plain `import`. 0.10 accepts the first, a
+   known divergence.
+7. A service's interface from Rust source, replacing `candid_method` and
+   `export_service`: the design note, then the macro. Needs steps 5 and 6.
+8. `candid_bindgen`.
 
 ## Naming
 
@@ -378,7 +568,7 @@ counterpart" into a checkable property rather than an aspiration.
 
 Shared names are for *things*. Functions follow Rust's conventions where Lean's would
 read oddly: `lookup?` is `lookup`, `size` is `len`, `hashFieldName` is
-`hash_field_name`, `decSubtype` is `is_subtype`, `decode` starts as `Decoder::new`,
+`hash_field_name`, `decSubtype` is `is_subtype`, `decEquiv` is `is_equivalent`, `decode` starts as `Decoder::new`,
 and `check` returns a `Result` naming the malformed entry where Lean's returns an
 `Option`. One difference is in the data: a checked `TypeTable` keeps each entry's
 fields, methods and annotations in order, where Lean's keeps them in any order.
@@ -425,9 +615,9 @@ value; nothing goes back over bytes already read.
 
 ```rust
 pub trait CandidType: Encode {
-    /// Add this type's entries to `table`, and return the slot that names it --
-    /// as `RawTypeTable::intern` does for one entry. 0.10's `ty()`.
-    fn intern_type(table: &mut RawTypeTable) -> Slot;
+    /// Add this type's entries to `types`, if they are not there yet, and return the
+    /// slot that names it. 0.10's `ty()`.
+    fn intern_type(types: &mut TypeBuilder) -> Slot;
 }
 
 pub trait Decode<'a>: Sized {
@@ -476,14 +666,15 @@ easy to miss:
   ([rust/candid_derive/src/derive.rs:389](../rust/candid_derive/src/derive.rs#L389)),
   with `CandidType for serde_bytes::ByteBuf` behind a feature that `default`
   enables ([impls.rs:173](../rust/candid/src/types/impls.rs#L173)). v1 owes users a
-  native spelling, which is `#[candid(blob)]` on a `Vec<u8>` field — sugar over the
-  general adapter mechanism below, so blob costs no separate machinery. What must
-  not happen is `Vec<u8>` silently becoming a `vec nat8` of individually encoded
-  elements.
+  native spelling, and it is `Vec<u8>` itself, and `&[u8]`: they are read and written as
+  a blob, in one step. `Encode::encode_slice` and `Decode::try_decode_vec` are how --
+  provided methods, element by element unless a type overrides them, as `u8` and the
+  other fixed-width numbers do, the way `Hash::hash_slice` works in `std`. So no attribute and no newtype, and
+  `Vec<u8>` cannot silently become a `vec nat8` of individually encoded elements.
 - **Foreign-format impls for leaf types are a separate question from the data
   model, and the answer is "optional feature, off by default."** `Nat`, `Int` and
-  `Reserved` implement `Serialize`/`Deserialize` today and are tested through JSON,
-  CBOR and bincode ([number.rs:576](../rust/candid/src/types/number.rs#L576)) —
+  `Reserved` implement `Serialize`/`Deserialize` today and are tested through JSON
+  and CBOR ([number.rs:574](../rust/candid/src/types/number.rs#L574)) —
   people do put a `candid::Nat` inside a `serde_json` struct.
   [`ic_principal`](../rust/ic_principal/Cargo.toml) already ships exactly the right
   shape for this: an optional `serde` feature, nothing in the default build. A
@@ -533,8 +724,7 @@ The escape hatch instead mirrors `#[serde(with)]` — a module supplying
 ```rust
 #[derive(CandidType)]
 struct Job {
-    #[candid(blob)]                          // built-in adapter
-    payload: Vec<u8>,
+    payload: Vec<u8>,                        // a blob, read and written in one step
     #[candid(with = "my_adapters::uuid_as_text")]
     id: uuid::Uuid,                          // foreign type, local adapter
 }

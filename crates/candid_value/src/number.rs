@@ -7,6 +7,8 @@
 //! `num-bigint-04` feature.
 
 use core::fmt;
+
+use candid_binary::{Decode, DecodeError, Encode, EncodeError, ValueReader, ValueWriter};
 use core::ops::{
     Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Rem, RemAssign, Sub, SubAssign,
 };
@@ -72,6 +74,45 @@ impl Int {
     /// Whether it is below 0.
     pub fn is_negative(&self) -> bool {
         self.0.sign() == Sign::Minus
+    }
+}
+
+impl Encode for Nat {
+    fn encode(&self, writer: ValueWriter<'_>) -> Result<(), EncodeError> {
+        // Most numbers fit 64 bits, and their bytes need no allocation.
+        match self.0.to_u64() {
+            Some(n) => writer.nat(&n.to_le_bytes()),
+            None => writer.nat(&self.to_le_bytes()),
+        }
+    }
+}
+
+impl Decode<'_> for Nat {
+    fn try_decode(reader: ValueReader<'_, '_>) -> Result<Option<Nat>, DecodeError> {
+        // Most numbers fit 64 bits, and are read with no allocation on the way.
+        Ok(reader.nat()?.map(|n| match n.to_u64() {
+            Some(n) => Nat::from(n),
+            None => Nat::from_le_bytes(&n.to_le_bytes()),
+        }))
+    }
+}
+
+impl Encode for Int {
+    fn encode(&self, writer: ValueWriter<'_>) -> Result<(), EncodeError> {
+        match self.0.to_i64() {
+            Some(i) => writer.int(&i.to_le_bytes()),
+            None => writer.int(&self.to_le_bytes()),
+        }
+    }
+}
+
+/// Read at `int`, so a `nat` the sender wrote comes out too.
+impl Decode<'_> for Int {
+    fn try_decode(reader: ValueReader<'_, '_>) -> Result<Option<Int>, DecodeError> {
+        Ok(reader.int()?.map(|i| match i.to_i64() {
+            Some(i) => Int::from(i),
+            None => Int::from_le_bytes(&i.to_le_bytes()),
+        }))
     }
 }
 

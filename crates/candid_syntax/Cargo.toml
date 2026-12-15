@@ -1,0 +1,19 @@
+[package]
+name = "candid_syntax"
+version = "0.0.0"
+description = "Candid's textual forms: interface descriptions (.did) and values as text"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+candid_types.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# `Directory`: descriptions read from the file system.
+std = []

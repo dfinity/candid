@@ -1,6 +1,6 @@
 //! The conformance vectors, asked of the crates in this workspace.
 //!
-//! - `candid_types` answers `hash`, `wellformed` and `subtype`. Every other vector
+//! - `candid_types` answers `hash`, `wellformed`, `equivalent` and `subtype`. Every other vector
 //!   carries types too, and the format promises they are well formed
 //!   (`conformance/README.md`), so each of those tables is checked as well: thousands of
 //!   tables the model accepts, which `RawTypeTable::check` must accept too.
@@ -19,6 +19,10 @@
 //!   `to`, and a `decode` or `parse` vector's expected values at its types. Where a
 //!   `decode` vector's types are its message's own header and nothing in it was coerced,
 //!   the values must give back the message's bytes (`crates/README.md`, "Order of work").
+//! - `candid_syntax` reads every `did` vector, with its imports: a rejected description must
+//!   be rejected, not for a resource limit, and an accepted one must give an interface that
+//!   agrees with the vector's -- the same names, each denoting an equivalent type, and the
+//!   same form of service declaration (`lean/Spec/Did.md`, Section 7).
 //!
 //! Like a runner, this reads strictly: an unknown key, kind or name is an error, never
 //! skipped.
@@ -31,8 +35,32 @@ use candid_types::{Composite, FieldId, Primitive, RawTypeTable, Slot, TypeRef, T
 use serde_json::Value;
 
 mod common;
+#[path = "common/rust_types.rs"]
+mod rust_types;
 
 use common::*;
+use rust_types::{Answer, RustType};
+
+/// The Rust types asked, and how many arguments each was asked to read.
+struct Rust {
+    types: Vec<RustType>,
+    asked: BTreeMap<&'static str, usize>,
+}
+
+impl Rust {
+    /// Each Rust type that is one of `receiver`'s argument types reads `bytes` at it, as
+    /// `decode_at` did, and must get `answer`.
+    fn read(&mut self, bytes: &[u8], receiver: &Header, answer: &Answer) -> Result<(), String> {
+        for (index, &t) in receiver.types().iter().enumerate() {
+            let t = receiver.table().root(t).expect("a header's types resolve");
+            for r in self.types.iter().filter(|r| r.is(t)) {
+                r.agrees(bytes, receiver, index, oracle_limits(), answer)?;
+                *self.asked.entry(r.name).or_default() += 1;
+            }
+        }
+        Ok(())
+    }
+}
 
 fn vectors_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance/vectors")
@@ -49,6 +77,10 @@ fn conformance_vectors() {
     assert!(!files.is_empty(), "no vector files found");
 
     let mut asked: BTreeMap<&'static str, usize> = BTreeMap::new();
+    let mut rust = Rust {
+        types: rust_types::all(),
+        asked: BTreeMap::new(),
+    };
     let mut failures = Vec::new();
     for file in &files {
         let text = std::fs::read_to_string(file).unwrap();
@@ -57,7 +89,7 @@ fn conformance_vectors() {
         assert_eq!(suite["version"], 0, "{}", file.display());
         for vector in suite["vectors"].as_array().unwrap() {
             let id = vector["id"].as_str().unwrap();
-            match ask(vector) {
+            match ask(vector, &mut rust) {
                 Ok(kind) => *asked.entry(kind).or_default() += 1,
                 Err(e) => failures.push(format!("{}: {id}: {e}", file.display())),
             }
@@ -69,6 +101,7 @@ fn conformance_vectors() {
         "hash",
         "wellformed",
         "subtype",
+        "equivalent",
         "decode (costly)",
         "decode (rejected by the header)",
         "decode (rejected for its values)",
@@ -78,6 +111,9 @@ fn conformance_vectors() {
         "decode (not in shortest form)",
         "coerce (values written, and read at to, alone and in context)",
         "parse (values written)",
+        "did (rejected)",
+        "did (interface)",
+        "did (interface, with imports)",
     ] {
         assert!(
             asked.get(kind).copied().unwrap_or(0) > 0,
@@ -85,10 +121,19 @@ fn conformance_vectors() {
         );
     }
     println!("{asked:?}");
+    // Every Rust type asked is the type of some vector's argument.
+    let unasked: Vec<_> = rust
+        .types
+        .iter()
+        .map(|r| r.name)
+        .filter(|name| !rust.asked.contains_key(name))
+        .collect();
+    println!("{:?}", rust.asked);
+    assert!(unasked.is_empty(), "no vector reads as {unasked:?}");
 }
 
 /// Ask one vector. Returns its kind on agreement.
-fn ask(vector: &Value) -> Result<&'static str, String> {
+fn ask(vector: &Value, rust: &mut Rust) -> Result<&'static str, String> {
     let kind = vector["kind"].as_str().ok_or("kind is not a string")?;
     match kind {
         "hash" => {
@@ -125,6 +170,17 @@ fn ask(vector: &Value) -> Result<&'static str, String> {
             })?;
             Ok("subtype")
         }
+        "equivalent" => {
+            let v = obj(vector, &["id", "kind", "left", "right", "expect"]);
+            let expect = v["expect"].as_bool().ok_or("expect")?;
+            let (a, s) = checked_type(&v["left"])?;
+            let (b, t) = checked_type(&v["right"])?;
+            let got = candid_types::is_equivalent(a.root(s).unwrap(), b.root(t).unwrap());
+            agree(got == expect, || {
+                format!("equivalent is {got}, expected {expect}")
+            })?;
+            Ok("equivalent")
+        }
         "coerce" => {
             let v = obj(vector, &["id", "kind", "value", "from", "to", "expect"]);
             well_formed_type(&v["from"])?;
@@ -143,7 +199,9 @@ fn ask(vector: &Value) -> Result<&'static str, String> {
             let receiver = Header::new(table, vec![root]).map_err(|e| e.to_string())?;
             // A rejection is a failure or an error, such as an undefined coercion -- but not a
             // resource limit, which is no answer.
-            let got = match decode_at(&bytes, &receiver) {
+            let answer = decode_at(&bytes, &receiver);
+            rust.read(&bytes, &receiver, &answer)?;
+            let got = match answer {
                 Ok(got) => got,
                 Err(e) if !e.rejection().is_resource_limit() => None,
                 Err(e) => return Err(format!("written at from and read at to: {e}")),
@@ -168,6 +226,10 @@ fn ask(vector: &Value) -> Result<&'static str, String> {
             let header = candid_binary::Decoder::new(&bytes);
             let receiver = read_header(&v["types"])?;
             let got = decode_at(&bytes, &receiver);
+            // A costly message is no answer to compare.
+            if v["expect"] != "costly" {
+                rust.read(&bytes, &receiver, &got)?;
+            }
             if v["expect"] == "reject" {
                 return match got {
                     Ok(None) => Ok("decode (rejected: a value does not coerce)"),
@@ -228,8 +290,15 @@ fn ask(vector: &Value) -> Result<&'static str, String> {
                 &["id", "kind", "text", "expect"]
             };
             let v = obj(vector, keys);
+            let read = read_did(v)?;
             if v["expect"] == "reject" {
-                return Ok("did (types only)");
+                return match read {
+                    Ok(_) => Err("the description is read".to_string()),
+                    Err(e) if e.rejection().is_resource_limit() => {
+                        Err(format!("rejected for a resource limit: {e}"))
+                    }
+                    Err(_) => Ok("did (rejected)"),
+                };
             }
             let expect = obj(&v["expect"], &["interface"]);
             let iface = obj(&expect["interface"], &["table", "types", "service"]);
@@ -245,9 +314,109 @@ fn ask(vector: &Value) -> Result<&'static str, String> {
                 }
             }
             well_formed_types(&iface["table"], roots.into_iter())?;
-            Ok("did (types only)")
+            let interface = read.map_err(|e| format!("the description is rejected: {e}"))?;
+            same_interface(&interface, iface)?;
+            Ok(if v.get("files").is_some() {
+                "did (interface, with imports)"
+            } else {
+                "did (interface)"
+            })
         }
         other => Err(format!("unknown kind {other:?}")),
+    }
+}
+
+/// Read a `did` vector's description: alone, or as `main.did` beside its `files`, each at
+/// its path, through [`candid_syntax::Files`] (`conformance/README.md`).
+fn read_did(
+    v: &Json,
+) -> Result<Result<candid_syntax::Interface, candid_syntax::ReadError>, String> {
+    let text = v["text"].as_str().ok_or("text")?;
+    let limits = candid_syntax::Limits::default();
+    let Some(files) = v.get("files") else {
+        return Ok(candid_syntax::read_description(text, &limits));
+    };
+    let mut map = BTreeMap::new();
+    for file in files.as_array().ok_or("files")? {
+        let file = file.as_array().ok_or("a file")?;
+        // Keyed by normal form, as the model's `loadAll` keys them, the first of two keys
+        // with one normal form found, as its `lookup` finds it.
+        let path = candid_syntax::normalize(file[0].as_str().ok_or("a path")?);
+        let contents = file[1].as_str().ok_or("a text")?.to_string();
+        map.entry(path).or_insert(contents);
+    }
+    // The description being read is `main.did`, whatever `files` has there.
+    map.insert("main.did".to_string(), text.to_string());
+    Ok(candid_syntax::read_description_file(
+        "main.did", &map, &limits,
+    ))
+}
+
+/// `interface` agrees with the vector's (`lean/Spec/Did.md`, Section 7): the same names,
+/// each denoting an equivalent type, and service declarations of the
+/// same form with equivalent types.
+fn same_interface(interface: &candid_syntax::Interface, expected: &Json) -> Result<(), String> {
+    let table = read_table(&expected["table"])?.check().unwrap();
+    let equivalent = |ours: Slot, theirs: &Value| -> Result<bool, String> {
+        let theirs = table
+            .root(read_slot(theirs)?)
+            .ok_or("a root does not resolve")?;
+        let ours = interface
+            .table()
+            .root(ours)
+            .ok_or("our root does not resolve")?;
+        Ok(candid_types::is_equivalent(ours, theirs))
+    };
+    // The same names, in any order: the vectors list them as written, by hand.
+    let types = expected["types"].as_array().ok_or("types")?;
+    agree(interface.types().len() == types.len(), || {
+        format!(
+            "{} names defined, not {}",
+            interface.types().len(),
+            types.len()
+        )
+    })?;
+    for pair in types {
+        let pair = pair.as_array().ok_or("type pair")?;
+        let name = pair[0].as_str().ok_or("a name")?;
+        let ours = interface
+            .get(name)
+            .ok_or_else(|| format!("{name} is not defined"))?;
+        agree(equivalent(ours.slot(), &pair[1])?, || {
+            format!("{name} denotes another type")
+        })?;
+    }
+    match (interface.service(), &expected["service"]) {
+        (None, Value::Null) => Ok(()),
+        (Some(ours), theirs @ Value::Object(_)) => {
+            let theirs = obj(theirs, &["init", "type"]);
+            agree(equivalent(ours.service(), &theirs["type"])?, || {
+                "the service is another type".to_string()
+            })?;
+            match (ours, &theirs["init"]) {
+                (candid_syntax::ServiceDeclaration::Service(_), Value::Null) => Ok(()),
+                (
+                    candid_syntax::ServiceDeclaration::Constructor { arguments, .. },
+                    Value::Array(init),
+                ) => {
+                    agree(arguments.len() == init.len(), || {
+                        format!(
+                            "{} initialization arguments, not {}",
+                            arguments.len(),
+                            init.len()
+                        )
+                    })?;
+                    for (ours, theirs) in arguments.iter().zip(init) {
+                        agree(equivalent(*ours, theirs)?, || {
+                            "an initialization argument is another type".to_string()
+                        })?;
+                    }
+                    Ok(())
+                }
+                _ => Err("a service where a constructor is, or the other way".to_string()),
+            }
+        }
+        (ours, theirs) => Err(format!("service declaration {ours:?}, not {theirs}")),
     }
 }
 
@@ -260,6 +429,8 @@ const NOT_SHORTEST: &[&str] = &[
     "decode: an entry's opcode with redundant continuation bytes",
     "decode: a vector length with redundant continuation bytes",
     "decode: a vector length of zero in ten bytes",
+    "decode: nat 5 in twelve bytes",
+    "decode: int -1 in twelve bytes",
     "prim.test.did: overlong typ table length",
     "prim.test.did: overlong arg length",
     "prim.test.did: nat: leb overlong #33",
@@ -271,7 +442,7 @@ const NOT_SHORTEST: &[&str] = &[
 
 /// Write `values` in a message with `header`.
 fn write(header: Header, values: &[candid_value::Value]) -> Result<Vec<u8>, String> {
-    let mut encoder = Encoder::new(header);
+    let mut encoder = Encoder::new(&header);
     for v in values {
         let writer = encoder.argument().map_err(|e| e.to_string())?;
         v.encode(writer).map_err(|e| e.to_string())?;
@@ -458,6 +629,14 @@ fn reaches_infinite_option(table: &TypeTable, root: Slot) -> bool {
     false
 }
 
+/// The values the oracle decodes before it calls a message costly (`costlyLimit` in
+/// `lean/Candid/Wire.lean`), which counts them as `Limits::values` does.
+fn oracle_limits() -> Limits {
+    let mut limits = Limits::default();
+    limits.values = 10_000;
+    limits
+}
+
 /// Read a message at the receiver's types, within the values the oracle decodes before
 /// it calls a message costly (`costlyLimit` in `lean/Candid/Wire.lean`), which counts
 /// them as `Limits::values` does. `None` if a value does not coerce.
@@ -465,9 +644,7 @@ fn decode_at(
     bytes: &[u8],
     receiver: &Header,
 ) -> Result<Option<Vec<candid_value::Value>>, DecodeError> {
-    let mut limits = Limits::default();
-    limits.values = 10_000;
-    let mut decoder = Decoder::with_limits(bytes, limits)?;
+    let mut decoder = Decoder::with_limits(bytes, oracle_limits())?;
     let mut values = Vec::new();
     for &t in receiver.types() {
         let expected = receiver.table().root(t).expect("a header's types resolve");
@@ -523,7 +700,7 @@ fn well_formed_types<'a>(
 /// Write a table in a message and read it back: the same table.
 fn table_roundtrip(table: TypeTable) -> Result<(), String> {
     let header = candid_binary::Header::new(table, Vec::new()).map_err(|e| e.to_string())?;
-    let bytes = candid_binary::Encoder::new(header.clone())
+    let bytes = candid_binary::Encoder::new(&header)
         .finish()
         .map_err(|e| format!("a message cannot be finished: {e}"))?;
     let decoder = candid_binary::Decoder::new(&bytes)

@@ -92,6 +92,46 @@ pub(crate) fn read_signed(bytes: &[u8]) -> Option<(Signed, usize)> {
     None
 }
 
+/// The number `leb` spells in unsigned LEB128, ending at its last byte, if it fits a
+/// `u64`: in one pass, stopping at the first group that does not fit.
+pub(crate) fn u64_of(leb: &[u8]) -> Option<u64> {
+    let mut value = 0;
+    for (i, &byte) in leb.iter().enumerate() {
+        let group = u64::from(byte & 0x7f);
+        match i {
+            // Bits 0 to 62.
+            0..=8 => value |= group << (7 * i),
+            // Bit 63, and nothing above it.
+            9 if group <= 1 => value |= group << 63,
+            _ if group == 0 => {}
+            _ => return None,
+        }
+    }
+    Some(value)
+}
+
+/// The number `leb` spells in signed LEB128, ending at its last byte, if it fits an
+/// `i64`: in one pass, stopping at the first group from bit 63 up that is not all sign.
+pub(crate) fn i64_of(leb: &[u8]) -> Option<i64> {
+    let negative = leb.last()? & 0x40 != 0;
+    let fill = if negative { 0x7f } else { 0 };
+    let mut low: u64 = 0;
+    for (i, &byte) in leb.iter().enumerate() {
+        let group = byte & 0x7f;
+        if i < 9 {
+            low |= u64::from(group) << (7 * i);
+        } else if group != fill {
+            return None;
+        }
+    }
+    // Extend the sign past the bits read: at most 63 of them, so the shift is in range.
+    let width = 7 * leb.len().min(9);
+    if negative {
+        low |= u64::MAX << width;
+    }
+    Some(low as i64)
+}
+
 /// Unsigned LEB128, shortest form.
 pub(crate) fn write_unsigned(out: &mut Vec<u8>, mut n: u64) {
     while n >= 0x80 {
@@ -159,7 +199,19 @@ pub(crate) fn to_le_bytes(leb: &[u8], signed: bool) -> Vec<u8> {
 /// Unsigned LEB128, shortest form, of the number whose base-256 digits `le` holds, least
 /// significant first. Trailing zero bytes are allowed, and add nothing.
 pub(crate) fn write_unsigned_bytes(out: &mut Vec<u8>, le: &[u8]) {
-    let significant = le.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
+    // Eight bytes or fewer need no trimming.
+    let significant = if le.len() <= 8 {
+        le.len()
+    } else {
+        le.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1)
+    };
+    // Most numbers fit 64 bits, however many bytes they are given in: the same groups,
+    // from a `u64`.
+    if significant <= 8 {
+        let mut wide = [0; 8];
+        wide[..significant].copy_from_slice(&le[..significant]);
+        return write_unsigned(out, u64::from_le_bytes(wide));
+    }
     let width = match le[..significant].last() {
         Some(&top) => significant * 8 - top.leading_zeros() as usize,
         None => 0,
@@ -175,7 +227,25 @@ pub(crate) fn write_signed_bytes(out: &mut Vec<u8>, le: &[u8]) {
         Some(&top) if top & 0x80 != 0 => 0xff,
         _ => 0x00,
     };
-    let significant = le.iter().rposition(|&b| b != fill).map_or(0, |i| i + 1);
+    // Eight bytes or fewer need no trimming, and fit: their top bit is the sign.
+    let short = le.len() <= 8;
+    let significant = if short {
+        le.len()
+    } else {
+        le.iter().rposition(|&b| b != fill).map_or(0, |i| i + 1)
+    };
+    // Most numbers fit 64 bits, however many bytes they are given in: the same groups,
+    // from an `i64`. Eight trimmed bytes fit if the top bit of the eighth is the sign.
+    let fits = match significant {
+        0..=7 => true,
+        8 => short || (le[7] & 0x80 != 0) == (fill == 0xff),
+        _ => false,
+    };
+    if fits {
+        let mut wide = [fill; 8];
+        wide[..significant].copy_from_slice(&le[..significant]);
+        return write_signed(out, i64::from_le_bytes(wide));
+    }
     // The bits up to the highest that differs from the sign, and one more for the sign.
     let width = match le[..significant].last() {
         Some(&top) => significant * 8 - (top ^ fill).leading_zeros() as usize + 1,
@@ -188,11 +258,19 @@ pub(crate) fn write_signed_bytes(out: &mut Vec<u8>, le: &[u8]) {
 /// one group, each but the last with its continuation bit set.
 fn write_groups(out: &mut Vec<u8>, le: &[u8], fill: u8, width: usize) {
     let groups = width.div_ceil(7).max(1);
+    out.reserve(groups);
+    let mut bytes = le.iter().copied();
+    // The bits not yet written, lowest first: fewer than 7 between groups, so a byte more
+    // fits a `u16`.
+    let (mut pending, mut bits) = (0u16, 0u32);
     for g in 0..groups {
-        let (k, shift) = ((7 * g) / 8, (7 * g) % 8);
-        let low = u16::from(le.get(k).copied().unwrap_or(fill));
-        let high = u16::from(le.get(k + 1).copied().unwrap_or(fill));
-        let group = ((high << 8 | low) >> shift) as u8 & 0x7f;
+        if bits < 7 {
+            pending |= u16::from(bytes.next().unwrap_or(fill)) << bits;
+            bits += 8;
+        }
+        let group = (pending & 0x7f) as u8;
+        pending >>= 7;
+        bits -= 7;
         out.push(if g + 1 < groups { group | 0x80 } else { group });
     }
 }
@@ -220,8 +298,30 @@ mod tests {
             write_unsigned_bytes(&mut got, &padded);
             assert_eq!(got, unsigned(n), "{n}");
 
+            // Every length up to 8, as the 64-bit path takes them: the number truncated.
+            for len in 0..=8 {
+                let short = &n.to_le_bytes()[..len];
+                let mut wide = [0; 8];
+                wide[..len].copy_from_slice(short);
+                let mut got = Vec::new();
+                write_unsigned_bytes(&mut got, short);
+                assert_eq!(got, unsigned(u64::from_le_bytes(wide)), "{n} {len}");
+            }
+
             let i = n as i64;
+            let minimal = {
+                let le = i.to_le_bytes();
+                let len = (1..=8)
+                    .find(|&len| {
+                        let mut wide = [if le[len - 1] & 0x80 != 0 { 0xff } else { 0 }; 8];
+                        wide[..len].copy_from_slice(&le[..len]);
+                        i64::from_le_bytes(wide) == i
+                    })
+                    .unwrap_or(8);
+                le[..len].to_vec()
+            };
             for le in [
+                minimal,
                 i.to_le_bytes().to_vec(),
                 i128::from(i).to_le_bytes().to_vec(),
             ] {
@@ -253,6 +353,12 @@ mod tests {
             [0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x7e]
         );
         assert_eq!(read_signed(&got), Some((Signed::Below, 10)));
+        // -2^71: eleven groups, the last past the bytes given, filled with the sign.
+        let le = [0, 0, 0, 0, 0, 0, 0, 0, 0x80];
+        let mut got = Vec::new();
+        write_signed_bytes(&mut got, &le);
+        assert_eq!(got.len(), 11);
+        assert_eq!(to_le_bytes(&got, true), le);
     }
 
     #[test]

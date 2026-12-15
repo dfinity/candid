@@ -222,7 +222,7 @@ fn expand(
 
 /// How many parts unfolding `c` may look at. A method's name counts a part for each of
 /// its bytes too, since methods are found by comparing names.
-fn width(c: &Composite) -> u64 {
+pub(crate) fn width(c: &Composite) -> u64 {
     let n = match c {
         Composite::Opt(_) | Composite::Vec(_) => 1,
         Composite::Record(fs) | Composite::Variant(fs) => fs.len(),
