@@ -279,6 +279,12 @@ fn for_each_slot(c: &mut Composite, mut f: impl FnMut(&mut Slot)) {
 /// Rust types of one Candid type may still have two slots, and then `Node` has two
 /// entries, which are the same type.
 ///
+/// **The arguments are built before each lookup**, even for a type the builder has seen,
+/// since its key is not known until they are. So a type whose generic arguments repeat
+/// costs as much as its type written out in full: `Branch<T, T>` nested `n` deep takes
+/// `2^n` calls. Such a type is also exponentially slow to compile, so it does not occur
+/// in practice.
+///
 /// **A key must name one type.** Two Rust types with one key share an entry, whatever
 /// their Candid types. The derive's keys can meet in three ways:
 ///
