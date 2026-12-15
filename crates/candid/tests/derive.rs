@@ -325,6 +325,37 @@ fn a_derived_type_with_two_lifetimes() {
     );
 }
 
+/// A field borrowed for `'static`, which only a `'static` message can lend.
+#[derive(CandidType, Debug, PartialEq)]
+struct Label(&'static str);
+
+/// `'static` among the type's own lifetimes, in a record.
+#[derive(CandidType, Debug, PartialEq)]
+struct Labels<'b> {
+    mine: &'b str,
+    fixed: &'static [u8],
+}
+
+#[test]
+fn a_field_borrowed_for_static() {
+    let bytes: &'static [u8] = Box::leak(message(&Label("a")).into_boxed_slice());
+    assert_eq!(read::<Label>(bytes).unwrap(), Some(Label("a")));
+    let bytes: &'static [u8] = Box::leak(
+        message(&Labels {
+            mine: "m",
+            fixed: &[1],
+        })
+        .into_boxed_slice(),
+    );
+    assert_eq!(
+        read::<Labels<'_>>(bytes).unwrap(),
+        Some(Labels {
+            mine: "m",
+            fixed: &[1]
+        })
+    );
+}
+
 /// A lifetime of the name the derive would give the message's.
 #[derive(CandidType, Debug, PartialEq)]
 struct Clash<'__message> {
