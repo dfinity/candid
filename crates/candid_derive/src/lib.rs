@@ -273,11 +273,15 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
         &input.generics,
         |t| parse_quote!(#t: #crate_path::Decode<#message>),
     );
-    let lifetimes: Vec<Lifetime> = input
+    let mut lifetimes: Vec<Lifetime> = input
         .generics
         .lifetimes()
         .map(|l| l.lifetime.clone())
         .collect();
+    // A field borrowed for `'static` can be read only from a message that lives as long.
+    if borrows_for_static(&input.data) {
+        lifetimes.push(parse_quote!('static));
+    }
     // The message outlives every lifetime of the type, so the type can borrow from it.
     let message_parameter: GenericParam = if lifetimes.is_empty() {
         parse_quote!(#message)
@@ -345,6 +349,21 @@ fn lifetimes_in(tokens: Tokens, taken: &mut HashSet<String>) {
         }
         after_quote = false;
     }
+}
+
+/// Whether a field's type names `'static`, which is not among the type's parameters.
+fn borrows_for_static(data: &Data) -> bool {
+    let fields: Vec<&syn::Field> = match data {
+        Data::Struct(s) => s.fields.iter().collect(),
+        Data::Enum(e) => e.variants.iter().flat_map(|v| &v.fields).collect(),
+        Data::Union(_) => Vec::new(),
+    };
+    fields.iter().any(|f| {
+        let mut named = HashSet::new();
+        let ty = &f.ty;
+        lifetimes_in(quote!(#ty), &mut named);
+        named.contains("static")
+    })
 }
 
 /// `generics`, with `bound(T)` added for each type parameter `T`.
