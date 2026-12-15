@@ -497,6 +497,164 @@ fn a_newtype_of_a_type_still_being_built() {
     assert_type::<Behind>(entries, r(0));
 }
 
+/// `T`'s type, with no identity: a derived type with it as an argument is keyed by its
+/// arguments' slots, so that the cases above are built by path too.
+struct Opaque<T>(core::marker::PhantomData<T>);
+
+impl<T: CandidType> CandidType for Opaque<T> {
+    fn intern_type(types: &mut TypeBuilder) -> Slot {
+        T::intern_type(types)
+    }
+}
+
+impl<T> Encode for Opaque<T> {
+    fn encode(&self, _: ValueWriter<'_>) -> Result<(), EncodeError> {
+        unimplemented!("only the type is asked for")
+    }
+}
+
+impl<T> Decode<'_> for Opaque<T> {
+    fn try_decode(_: ValueReader<'_, '_>) -> Result<Option<Self>, DecodeError> {
+        unimplemented!("only the type is asked for")
+    }
+}
+
+/// `W`, by path.
+#[derive(CandidType)]
+struct WByPath(G<Opaque<WByPath>>);
+
+/// `Primitive` and `Holder`, by path.
+#[derive(CandidType)]
+struct PrimitiveByPath(G<Opaque<HolderByPath>>);
+
+#[derive(CandidType)]
+struct HolderByPath {
+    held: PrimitiveByPath,
+}
+
+/// `Ahead` and `Behind`, by path.
+#[derive(CandidType)]
+struct AheadByPath {
+    inner: Option<BehindByPath>,
+}
+
+#[derive(CandidType)]
+struct BehindByPath(BackByPath<Opaque<BehindByPath>>);
+
+/// `AheadByPath`, whatever `T` is.
+struct BackByPath<T>(core::marker::PhantomData<T>);
+
+impl<T> CandidType for BackByPath<T> {
+    fn intern_type(types: &mut TypeBuilder) -> Slot {
+        types.add::<AheadByPath>()
+    }
+}
+
+impl<T> Encode for BackByPath<T> {
+    fn encode(&self, _: ValueWriter<'_>) -> Result<(), EncodeError> {
+        unimplemented!("only the type is asked for")
+    }
+}
+
+impl<T> Decode<'_> for BackByPath<T> {
+    fn try_decode(_: ValueReader<'_, '_>) -> Result<Option<Self>, DecodeError> {
+        unimplemented!("only the type is asked for")
+    }
+}
+
+#[test]
+fn an_argument_with_no_identity_keys_by_path() {
+    assert!(<G<Opaque<u8>> as CandidType>::IDENTITY.is_none());
+    assert!(<G<u8> as CandidType>::IDENTITY.is_some());
+    assert_type::<WByPath>(vec![], Slot::NAT);
+    let holder = vec![record(&[("held", Slot::NAT)])];
+    assert_type::<PrimitiveByPath>(vec![], Slot::NAT);
+    assert_type::<HolderByPath>(holder.clone(), r(0));
+    for primitive_first in [true, false] {
+        let mut types = TypeBuilder::new();
+        let (p, h) = if primitive_first {
+            let p = types.add::<PrimitiveByPath>();
+            (p, types.add::<HolderByPath>())
+        } else {
+            let h = types.add::<HolderByPath>();
+            (types.add::<PrimitiveByPath>(), h)
+        };
+        assert_eq!(p, Slot::NAT);
+        let table = types.finish().unwrap();
+        let want = RawTypeTable::from(holder.clone()).check().unwrap();
+        assert!(is_equivalent(
+            table.root(h).unwrap(),
+            want.root(r(0)).unwrap()
+        ));
+    }
+    let entries = vec![record(&[("inner", r(1))]), Composite::Opt(r(0))];
+    assert_type::<AheadByPath>(entries.clone(), r(0));
+    assert_type::<BehindByPath>(entries, r(0));
+    // By path, `Node<A>` and `Node<B>` are one key when `A` and `B` have one slot.
+    let mut types = TypeBuilder::new();
+    assert_eq!(
+        types.add::<Node<Opaque<u8>>>(),
+        types.add::<Node<Opaque<Opaque<u8>>>>()
+    );
+}
+
+/// Two arguments, each a `T` -- nested, a type whose arguments repeat.
+#[derive(CandidType)]
+struct Branch<L, R> {
+    left: Option<Box<L>>,
+    right: Option<Box<R>>,
+}
+
+std::thread_local! {
+    static LEAF_BUILDS: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+/// `nat8`, counting the times its type is asked for.
+struct Leaf;
+
+impl CandidType for Leaf {
+    const IDENTITY: Option<candid::TypeIdentity> = Some(candid::TypeIdentity::of("Leaf"));
+
+    fn intern_type(types: &mut TypeBuilder) -> Slot {
+        LEAF_BUILDS.with(|n| n.set(n.get() + 1));
+        u8::intern_type(types)
+    }
+}
+
+impl Encode for Leaf {
+    fn encode(&self, _: ValueWriter<'_>) -> Result<(), EncodeError> {
+        unimplemented!("only the type is asked for")
+    }
+}
+
+type B1 = Branch<Leaf, Leaf>;
+type B2 = Branch<B1, B1>;
+type B3 = Branch<B2, B2>;
+type B4 = Branch<B3, B3>;
+type B5 = Branch<B4, B4>;
+type B6 = Branch<B5, B5>;
+type B7 = Branch<B6, B6>;
+type B8 = Branch<B7, B7>;
+type B9 = Branch<B8, B8>;
+type B10 = Branch<B9, B9>;
+type B11 = Branch<B10, B10>;
+type B12 = Branch<B11, B11>;
+type B13 = Branch<B12, B12>;
+type B14 = Branch<B13, B13>;
+type B15 = Branch<B14, B14>;
+type B16 = Branch<B15, B15>;
+
+#[test]
+fn a_type_is_found_before_its_arguments_are_built() {
+    LEAF_BUILDS.with(|n| n.set(0));
+    let (table, _) = built::<B16>();
+    // Each level's record and its `opt`.
+    assert_eq!(table.len(), 32);
+    // `B1` is built once, and builds its two `Leaf`s. By path, each lookup builds its
+    // arguments first, and `B1` is built 2^15 times.
+    assert_eq!(LEAF_BUILDS.with(|n| n.get()), 2);
+}
+
 /// A foreign type: a duration, as its seconds in a `nat64`.
 mod seconds {
     use super::*;

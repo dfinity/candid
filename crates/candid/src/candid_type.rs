@@ -6,7 +6,7 @@ use candid_types::{Composite, FieldId, Primitive, Slot};
 use candid_value::{Int, Nat};
 use ic_principal::Principal;
 
-use crate::TypeBuilder;
+use crate::{TypeBuilder, TypeIdentity};
 
 /// A Rust type with a Candid type: what it is written as, and the type to write it at.
 ///
@@ -55,6 +55,16 @@ use crate::TypeBuilder;
 /// assert_eq!(types.finish().unwrap().len(), 2);
 /// ```
 pub trait CandidType: Encode {
+    /// The type's identity, if it has one: what a derived generic type's key is made of,
+    /// so that the builder can find the type before building anything
+    /// ([`TypeKey`](crate::TypeKey)). Each type of this crate has one, and the derive gives
+    /// one to each type whose generic arguments have one.
+    ///
+    /// `None`, the default, is always correct: a derived type with an argument that has
+    /// none is keyed by its arguments' slots instead. An identity must be the type's
+    /// alone ([`TypeIdentity`]).
+    const IDENTITY: Option<TypeIdentity> = None;
+
     /// Add this type's entries to `types`, if they are not there yet, and return the
     /// slot that names it.
     fn intern_type(types: &mut TypeBuilder) -> Slot;
@@ -64,6 +74,8 @@ pub trait CandidType: Encode {
 macro_rules! primitive {
     ($($t:ty => $p:ident),* $(,)?) => {$(
         impl CandidType for $t {
+            const IDENTITY: Option<TypeIdentity> = Some(TypeIdentity::of(stringify!($t)));
+
             fn intern_type(_: &mut TypeBuilder) -> Slot {
                 Slot::Primitive(Primitive::$p)
             }
@@ -85,6 +97,8 @@ primitive! {
 }
 
 impl<T: CandidType> CandidType for Option<T> {
+    const IDENTITY: Option<TypeIdentity> = TypeIdentity::generic("Option", &[T::IDENTITY]);
+
     fn intern_type(types: &mut TypeBuilder) -> Slot {
         let t = T::intern_type(types);
         types.intern(Composite::Opt(t))
@@ -92,6 +106,8 @@ impl<T: CandidType> CandidType for Option<T> {
 }
 
 impl<T: CandidType> CandidType for [T] {
+    const IDENTITY: Option<TypeIdentity> = TypeIdentity::generic("[]", &[T::IDENTITY]);
+
     fn intern_type(types: &mut TypeBuilder) -> Slot {
         let t = T::intern_type(types);
         types.intern(Composite::Vec(t))
@@ -99,18 +115,24 @@ impl<T: CandidType> CandidType for [T] {
 }
 
 impl<T: CandidType> CandidType for Vec<T> {
+    const IDENTITY: Option<TypeIdentity> = TypeIdentity::generic("Vec", &[T::IDENTITY]);
+
     fn intern_type(types: &mut TypeBuilder) -> Slot {
         <[T]>::intern_type(types)
     }
 }
 
 impl<T: CandidType + ?Sized> CandidType for Box<T> {
+    const IDENTITY: Option<TypeIdentity> = TypeIdentity::generic("Box", &[T::IDENTITY]);
+
     fn intern_type(types: &mut TypeBuilder) -> Slot {
         T::intern_type(types)
     }
 }
 
 impl<T: CandidType + ?Sized> CandidType for &T {
+    const IDENTITY: Option<TypeIdentity> = TypeIdentity::generic("&", &[T::IDENTITY]);
+
     fn intern_type(types: &mut TypeBuilder) -> Slot {
         T::intern_type(types)
     }
@@ -120,6 +142,9 @@ impl<T: CandidType + ?Sized> CandidType for &T {
 macro_rules! tuple {
     ($($t:ident $i:literal),+) => {
         impl<$($t: CandidType),+> CandidType for ($($t,)+) {
+            const IDENTITY: Option<TypeIdentity> =
+                TypeIdentity::generic("()", &[$($t::IDENTITY),+]);
+
             fn intern_type(types: &mut TypeBuilder) -> Slot {
                 let fields = vec![$((FieldId::new($i), $t::intern_type(types))),+];
                 types.intern(Composite::Record(fields))

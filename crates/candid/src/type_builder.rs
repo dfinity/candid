@@ -268,37 +268,109 @@ fn for_each_slot(c: &mut Composite, mut f: impl FnMut(&mut Slot)) {
     }
 }
 
-/// What names a Rust type in a [`TypeBuilder`]: its path, and the types of its generic
-/// arguments.
+/// What names a Rust type in a [`TypeBuilder`]: its [`TypeIdentity`], or else its path
+/// and the types of its generic arguments.
 ///
-/// The path is the type's, as `concat!(module_path!(), "::", "Name")` writes it; the
-/// derive adds the line and column of the type's definition. The arguments are the slots
-/// of the type's generic type arguments, interned in the same builder first: so
-/// `Node<u8>` and `Node<u16>` are two types, and `Node<A>` and `Node<B>` are one when `A`
-/// and `B` have one slot -- one Rust type, or two whose entries the builder shares. Two
-/// Rust types of one Candid type may still have two slots, and then `Node` has two
-/// entries, which are the same type.
+/// **By identity** ([`TypeKey::identity`]): the key is known before anything is built, so a
+/// type the builder has already seen costs one lookup, however deep its generic arguments
+/// go. The derive uses it whenever every generic argument has an identity
+/// ([`CandidType::IDENTITY`]), which each type of this crate does.
+///
+/// **By path** ([`TypeKey::new`]): the path is the type's, as
+/// `concat!(module_path!(), "::", "Name")` writes it; the derive adds the line and column
+/// of the type's definition. The arguments are the slots of the type's generic type
+/// arguments, interned in the same builder first: so `Node<u8>` and `Node<u16>` are two
+/// types, and `Node<A>` and `Node<B>` are one when `A` and `B` have one slot. The derive
+/// falls back to it when an argument has no identity. Interning the arguments first means
+/// a type's arguments are built again for each lookup: `Branch<T, T>` nested `n` deep
+/// takes `2^n` calls by path, and `n` by identity.
 ///
 /// **A key must name one type.** Two Rust types with one key share an entry, whatever
-/// their Candid types. The derive's keys can meet in three ways:
+/// their Candid types. The derive's keys can meet in these ways:
 ///
 /// - the same type from two versions of one crate;
 /// - two types of one name in two functions of one module, both written by one
 ///   `macro_rules!` invocation, which gives them one line and column;
-/// - a generic type whose Candid type depends on more than its arguments' Candid types,
-///   as `struct S<T: Trait> { a: T::Output }` does: `S<A>` and `S<B>` are one key when
-///   `A` and `B` have one slot, whatever their `Output`s.
+/// - by path only: a generic type whose Candid type depends on more than its arguments'
+///   Candid types, as `struct S<T: Trait> { a: T::Output }` does: `S<A>` and `S<B>` are
+///   one key when `A` and `B` have one slot, whatever their `Output`s.
 ///
 /// A hand-written [`CandidType`] avoids these by giving each type a path of its own.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
-pub struct TypeKey {
-    path: &'static str,
-    arguments: Vec<Slot>,
+pub struct TypeKey(Key);
+
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+enum Key {
+    Identity(TypeIdentity),
+    Path {
+        path: &'static str,
+        arguments: Vec<Slot>,
+    },
 }
 
 impl TypeKey {
     /// The key of the type at `path`, with the slots of its generic type arguments.
     pub fn new(path: &'static str, arguments: Vec<Slot>) -> Self {
-        TypeKey { path, arguments }
+        TypeKey(Key::Path { path, arguments })
+    }
+
+    /// The key of the type whose identity is `identity`.
+    pub const fn identity(identity: TypeIdentity) -> Self {
+        TypeKey(Key::Identity(identity))
+    }
+}
+
+/// A Rust type's identity, computed at compile time: a 128-bit hash of its name and its
+/// generic arguments' identities. It is [`CandidType::IDENTITY`], and what
+/// [`TypeKey::identity`] keys a type by.
+///
+/// An associated const is evaluated once for each type, so a type's identity costs nothing
+/// at run time, and nothing is built to find it: that is the difference from a key by
+/// path, whose arguments are interned first. Lifetimes play no part, so a type that
+/// borrows has one, unlike a `TypeId`.
+///
+/// Two types have one identity only if their names and arguments' identities are equal,
+/// or the hash collides, which for 128 bits and the types of one program is not a
+/// practical concern. The name must name one Rust type: as the derive writes it, the
+/// type's module path, name, line and column, which [`TypeKey`]'s docs list the
+/// limits of.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct TypeIdentity(u128);
+
+/// FNV-1a, 128 bits.
+const OFFSET: u128 = 0x6c62272e07bb014262b821756295c58d;
+const PRIME: u128 = 0x0000000001000000000000000000013b;
+
+const fn hash_bytes(mut state: u128, bytes: &[u8]) -> u128 {
+    let mut k = 0;
+    while k < bytes.len() {
+        state ^= bytes[k] as u128;
+        state = state.wrapping_mul(PRIME);
+        k += 1;
+    }
+    state
+}
+
+impl TypeIdentity {
+    /// The identity of the type named `name`, which has no generic type arguments.
+    pub const fn of(name: &str) -> Self {
+        TypeIdentity(hash_bytes(OFFSET, name.as_bytes()))
+    }
+
+    /// The identity of the type named `name` with generic type arguments of these
+    /// identities, if each has one.
+    pub const fn generic(name: &str, arguments: &[Option<TypeIdentity>]) -> Option<Self> {
+        let mut state = hash_bytes(OFFSET, name.as_bytes());
+        let mut k = 0;
+        while k < arguments.len() {
+            let Some(TypeIdentity(argument)) = arguments[k] else {
+                return None;
+            };
+            // A byte no name has, so that an argument cannot be read as part of a name.
+            state = hash_bytes(state, &[0xff]);
+            state = hash_bytes(state, &argument.to_le_bytes());
+            k += 1;
+        }
+        Some(TypeIdentity(state))
     }
 }

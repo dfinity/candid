@@ -214,14 +214,28 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
     let arguments = type_params
         .iter()
         .map(|t| quote!(<#t as #crate_path::CandidType>::intern_type(types)));
-    let key = quote! {
-        #crate_path::TypeKey::new(
-            ::core::concat!(
-                ::core::module_path!(), "::", #name_text,
-                " at ", ::core::line!(), ":", ::core::column!()
-            ),
-            ::std::vec![#(#arguments),*],
+    let path = quote! {
+        ::core::concat!(
+            ::core::module_path!(), "::", #name_text,
+            " at ", ::core::line!(), ":", ::core::column!()
         )
+    };
+    // By identity, found before anything is built, when every argument has one; else by
+    // the arguments' slots (`TypeKey`'s docs).
+    let identity = quote! {
+        #crate_path::TypeIdentity::generic(
+            #path,
+            &[#(<#type_params as #crate_path::CandidType>::IDENTITY),*],
+        )
+    };
+    let key = quote! {
+        match <Self as #crate_path::CandidType>::IDENTITY {
+            ::core::option::Option::Some(identity) => #crate_path::TypeKey::identity(identity),
+            ::core::option::Option::None => #crate_path::TypeKey::new(
+                #path,
+                ::std::vec![#(#arguments),*],
+            ),
+        }
     };
 
     let (intern, encode, decode) = match &input.data {
@@ -293,6 +307,8 @@ fn expand(input: &DeriveInput) -> syn::Result<Tokens> {
 
     Ok(quote! {
         impl #candid_type_impl #crate_path::CandidType for #name #type_generics #candid_type_where {
+            const IDENTITY: ::core::option::Option<#crate_path::TypeIdentity> = #identity;
+
             fn intern_type(types: &mut #crate_path::TypeBuilder) -> #crate_path::Slot {
                 #intern
             }

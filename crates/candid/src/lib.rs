@@ -176,4 +176,4 @@ pub use candid_derive::CandidType;
 pub use candid_type::CandidType;
 pub use candid_types::{Composite, FieldId, Slot};
 pub use candid_value::{Int, Nat, Principal, Value};
-pub use type_builder::{TypeBuilder, TypeKey};
+pub use type_builder::{TypeBuilder, TypeIdentity, TypeKey};
