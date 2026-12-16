@@ -9,7 +9,7 @@ no token at all: an unterminated literal or comment, a bad escape, a stray chara
 
 A token keeps what the parser and elaboration need and no more. An integer literal is
 its value and whether it was signed, which only a field label asks. A float literal is
-exact: a sign and `m * base^exp`, rounded only when elaboration knows the format
+exact: a sign and `m * 10^exp`, rounded only when elaboration knows the format
 (`Candid/Float.lean`). A text literal is bytes, since `\ff` need not be UTF-8: whether
 that is acceptable depends on where it is used.
 -/
@@ -21,8 +21,9 @@ inductive Token where
   | identifier (s : String)
   /-- An integer literal: its value, and whether it was written with a sign. -/
   | int (z : Int) (signed : Bool)
-  /-- A float literal: `(-1)^neg * m * base^exp`, where `base` is 2 if `binary`, else 10. -/
-  | float (neg : Bool) (m : Nat) (binary : Bool) (exp : Int)
+  /-- A float literal: `(-1)^neg * m * 10^exp`. Always decimal: there is no hexadecimal
+  float literal. -/
+  | float (neg : Bool) (m : Nat) (exp : Int)
   | text (bytes : List UInt8)
   | punctuation (p : String)
   deriving Repr, BEq, Inhabited
@@ -100,31 +101,32 @@ def exponent (cs : List Char) : Option (Int × List Char) :=
 /-- A number, after its sign. `cs` starts with a digit unless there was a sign, and a
 sign without a number is an error: neither `+` nor `-` is a token on its own. -/
 def lexNumber (neg signed : Bool) (cs : List Char) : Except String (Token × List Char) := do
-  let (binary, start) := match cs with
-    | '0' :: 'x' :: c :: _ => if isHex c then (true, cs.drop 2) else (false, cs)
-    | _ => (false, cs)
-  let p := if binary then isHex else isDigit
-  let some (whole, r) := digits p start
+  let int (m : Nat) : Token := .int (if neg then -(m : Int) else m) signed
+  -- After `0x`, an integer: no point and no exponent follow, so `0x1p4` is `0x1` and then
+  -- the identifier `p4`.
+  if let '0' :: 'x' :: c :: _ := cs then
+    if isHex c then
+      let some (ds, r) := digits isHex (cs.drop 2) | unreachable!
+      return (int (digitsValue 16 ds), r)
+  let some (whole, r) := digits isDigit cs
     | throw "a sign must be immediately followed by a number"
   let (frac, isFloat, r) := match r with
-    | '.' :: r' => match digits p r' with
+    | '.' :: r' => match digits isDigit r' with
       | some (fs, r'') => (fs, true, r'')
       | none => ([], true, r')
     | _ => ([], false, r)
-  let isExp (c : Char) := if binary then c == 'p' || c == 'P' else c == 'e' || c == 'E'
   let (exp, isFloat, r) := match r with
-    | c :: r' => if isExp c then
+    | c :: r' => if c == 'e' || c == 'E' then
         match exponent r' with
         | some (x, r'') => (x, true, r'')
         | none => (0, isFloat, r)
       else (0, isFloat, r)
     | [] => (0, isFloat, r)
-  let m := digitsValue (if binary then 16 else 10) (whole ++ frac)
+  let m := digitsValue 10 (whole ++ frac)
   if isFloat then
-    let scale : Int := (if binary then 4 else 1) * frac.length
-    return (.float neg m binary (exp - scale), r)
+    return (.float neg m (exp - frac.length), r)
   else
-    return (.int (if neg then -(m : Int) else m) signed, r)
+    return (int m, r)
 
 /-! ## Text literals
 

@@ -242,19 +242,7 @@ pub(crate) fn check(
         written,
         ..
     } = flattener;
-    // At the entry as written; for a method that is not a function, at the method's type,
-    // which a merged service has from the description that declares it.
-    let malformed = |e: candid_types::MalformedTable| {
-        let t = written[e.entry().index()];
-        let span = match (e.malformation(), &t.kind) {
-            (Malformation::MethodNotFunction(name), TypeKind::Service(methods)) => methods
-                .iter()
-                .find(|(m, _)| m == name)
-                .map_or(t.span, |(_, t)| t.span),
-            _ => t.span,
-        };
-        ReadError::new(span, Rejection::Malformed(e.malformation().clone()))
-    };
+    let malformed = |e| malformed(&written, e);
     // The other declarations' entries come after the description's own, and refer to
     // them, never the other way: the description's own are a table by themselves.
     let all = (entries.len() > own).then(|| entries.clone());
@@ -290,6 +278,44 @@ pub(crate) fn check(
         types,
         service,
     })
+}
+
+/// A malformed table's error, at the entry as written; for a method that is not a
+/// function, at the method's type, which a merged service has from the description that
+/// declares it.
+fn malformed(written: &[&TypeExpression], e: candid_types::MalformedTable) -> ReadError {
+    let t = written[e.entry().index()];
+    let span = match (e.malformation(), &t.kind) {
+        (Malformation::MethodNotFunction(name), TypeKind::Service(methods)) => methods
+            .iter()
+            .find(|(m, _)| m == name)
+            .map_or(t.span, |(_, t)| t.span),
+        _ => t.span,
+    };
+    ReadError::new(span, Rejection::Malformed(e.malformation().clone()))
+}
+
+/// The table an annotation's type is flattened into, and its root: `TypeExpression.toTable?`
+/// in `lean/Candid/Text/Flatten.lean`. The environment is empty, so a name is unbound, as
+/// in the model.
+#[cfg(feature = "value")]
+pub(crate) fn annotation(t: &TypeExpression) -> Result<(TypeTable, Slot), ReadError> {
+    let environment = TypeEnv {
+        names: BTreeMap::new(),
+    };
+    let mut flattener = Flattener {
+        environment: &environment,
+        entries: Vec::new(),
+        written: Vec::new(),
+    };
+    let root = flattener.slot(t)?;
+    let Flattener {
+        entries, written, ..
+    } = flattener;
+    let table = RawTypeTable::from_entries(entries)
+        .check()
+        .map_err(|e| malformed(&written, e))?;
+    Ok((table, root))
 }
 
 /// Whether a definition owns an entry: whether it is a composite type.

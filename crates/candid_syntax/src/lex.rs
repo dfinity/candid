@@ -198,13 +198,11 @@ impl IntLiteral {
     }
 }
 
-/// A float literal: `(-1)^negative * digits * base^exponent`, where `digits` is read in
-/// base 16 and `base` is 2 if `hexadecimal`, and both are 10 otherwise. Exact: it is
-/// rounded only when elaboration knows the format (`lean/Candid/Float.lean`).
+/// A float literal: `(-1)^negative * digits * 10^exponent`. Always decimal: there is no
+/// hexadecimal float literal. Exact: it is rounded only when elaboration knows the format.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct FloatLiteral {
     pub(crate) negative: bool,
-    pub(crate) hexadecimal: bool,
     /// The digits before and after the point, without underscores: at least one.
     pub(crate) digits: String,
     /// The exponent, less the scale of the digits after the point. Saturated: no text
@@ -417,18 +415,24 @@ impl<'a> Lexer<'a> {
         negative: bool,
         signed: bool,
     ) -> Result<TokenKind<'a>, ReadError> {
-        let hexadecimal = self.peek(0) == Some(b'0')
+        // After `0x`, an integer: no point and no exponent follow, so `0x1p4` is `0x1` and
+        // then the identifier `p4`. There is no hexadecimal float literal.
+        if self.peek(0) == Some(b'0')
             && self.peek(1) == Some(b'x')
-            && self.peek(2).is_some_and(is_hexadecimal);
-        if hexadecimal {
+            && self.peek(2).is_some_and(is_hexadecimal)
+        {
             self.position += 2;
+            let digits = self
+                .digits(is_hexadecimal)
+                .expect("a hexadecimal digit is next");
+            return Ok(TokenKind::Int(IntLiteral {
+                negative,
+                signed,
+                hexadecimal: true,
+                digits,
+            }));
         }
-        let p = if hexadecimal {
-            is_hexadecimal
-        } else {
-            is_digit
-        };
-        let Some(mut digits) = self.digits(p) else {
+        let Some(mut digits) = self.digits(is_digit) else {
             return Err(self.error(start, Rejection::SignWithoutNumber));
         };
         let mut float = false;
@@ -436,14 +440,13 @@ impl<'a> Lexer<'a> {
         if self.peek(0) == Some(b'.') {
             self.position += 1;
             float = true;
-            if let Some(f) = self.digits(p) {
+            if let Some(f) = self.digits(is_digit) {
                 fraction = f.len();
                 digits.push_str(&f);
             }
         }
         let mut exponent: i64 = 0;
-        let marks: &[u8] = if hexadecimal { b"pP" } else { b"eE" };
-        if self.peek(0).is_some_and(|b| marks.contains(&b)) {
+        if self.peek(0).is_some_and(|b| b == b'e' || b == b'E') {
             self.position += 1;
             match self.exponent() {
                 Some(e) => {
@@ -454,12 +457,9 @@ impl<'a> Lexer<'a> {
             }
         }
         Ok(if float {
-            let scale = i64::try_from(fraction)
-                .unwrap_or(EXPONENT_CEILING)
-                .saturating_mul(if hexadecimal { 4 } else { 1 });
+            let scale = i64::try_from(fraction).unwrap_or(EXPONENT_CEILING);
             TokenKind::Float(FloatLiteral {
                 negative,
-                hexadecimal,
                 digits,
                 exponent: exponent.saturating_sub(scale),
             })
@@ -467,7 +467,7 @@ impl<'a> Lexer<'a> {
             TokenKind::Int(IntLiteral {
                 negative,
                 signed,
-                hexadecimal,
+                hexadecimal: false,
                 digits,
             })
         })
@@ -598,10 +598,9 @@ mod tests {
         })
     }
 
-    fn float(negative: bool, hexadecimal: bool, digits: &str, exponent: i64) -> TokenKind<'static> {
+    fn float(negative: bool, digits: &str, exponent: i64) -> TokenKind<'static> {
         TokenKind::Float(FloatLiteral {
             negative,
-            hexadecimal,
             digits: digits.into(),
             exponent,
         })
@@ -626,11 +625,28 @@ mod tests {
             kinds("1__0"),
             vec![int(false, false, false, "1"), TokenKind::Identifier("__0")]
         );
-        assert_eq!(kinds("1_000.5"), vec![float(false, false, "10005", -1)]);
-        assert_eq!(kinds("1."), vec![float(false, false, "1", 0)]);
-        assert_eq!(kinds("2.5e-3"), vec![float(false, false, "25", -4)]);
-        assert_eq!(kinds("0x1p4"), vec![float(false, true, "1", 4)]);
-        assert_eq!(kinds("0x1.8p0"), vec![float(false, true, "18", -4)]);
+        assert_eq!(kinds("1_000.5"), vec![float(false, "10005", -1)]);
+        assert_eq!(kinds("1."), vec![float(false, "1", 0)]);
+        assert_eq!(kinds("2.5e-3"), vec![float(false, "25", -4)]);
+        // No hexadecimal float literal: `0x1p4` is `0x1` and the identifier `p4`, and
+        // `0x1.8` is `0x1`, `.` and `8`. A hexadecimal `e` is a digit.
+        assert_eq!(
+            kinds("0x1p4"),
+            vec![int(false, false, true, "1"), TokenKind::Identifier("p4")]
+        );
+        assert_eq!(
+            kinds("0x1.8"),
+            vec![
+                int(false, false, true, "1"),
+                TokenKind::Punctuation(Punctuation::Period),
+                int(false, false, false, "8")
+            ]
+        );
+        assert_eq!(kinds("0x1e5"), vec![int(false, false, true, "1e5")]);
+        assert_eq!(
+            kinds("1p4"),
+            vec![int(false, false, false, "1"), TokenKind::Identifier("p4")]
+        );
         // An `e` without digits after it is not an exponent.
         assert_eq!(
             kinds("1e"),

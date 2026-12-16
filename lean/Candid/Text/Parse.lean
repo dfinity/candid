@@ -34,7 +34,7 @@ inductive TypeExpression where
 /-- An expression: the abstract syntax of Section 4.2. -/
 inductive Expression where
   | int (z : Int)
-  | float (neg : Bool) (m : Nat) (binary : Bool) (exp : Int)
+  | float (neg : Bool) (m : Nat) (exp : Int)
   | text (bytes : List UInt8)
   | bool (b : Bool)
   | null
@@ -288,7 +288,7 @@ def expression : Nat → P Expression
       expect ts ")"
       return e
     | .int z _ => return .int z
-    | .float neg m b x => return .float neg m b x
+    | .float neg m x => return .float neg m x
     | .text bs => return .text bs
     | .keyword "true" => return .bool true
     | .keyword "false" => return .bool false

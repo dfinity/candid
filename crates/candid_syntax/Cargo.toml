@@ -10,6 +10,10 @@ publish.workspace = true
 
 [dependencies]
 candid_types.workspace = true
+candid_value = { workspace = true, optional = true, features = ["num-bigint-04"] }
+# `convert`: principals' textual form.
+ic_principal = { workspace = true, optional = true, features = ["convert"] }
+num-bigint = { workspace = true, optional = true }
 
 [lints]
 workspace = true
@@ -17,3 +21,6 @@ workspace = true
 [features]
 # `Directory`: descriptions read from the file system.
 std = []
+# Values as text, read into `candid_value::Value`. That crate is not `no_std`, so neither
+# is this one with the feature.
+value = ["dep:candid_value", "dep:ic_principal", "dep:num-bigint"]

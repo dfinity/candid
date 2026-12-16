@@ -57,10 +57,10 @@ def elaborate : TypeTable → Expression → Slot → Option Value
     elaborate S e s.1
   | _, _, .primitive .reserved => some .null
   | _, .int z, .primitive p => intAt z p
-  | _, .float neg m b x, .primitive .float32 =>
-    some (.float32 (roundLiteral binary32 neg m b x).toUInt32)
-  | _, .float neg m b x, .primitive .float64 =>
-    some (.float64 (roundLiteral binary64 neg m b x).toUInt64)
+  | _, .float neg m x, .primitive .float32 =>
+    some (.float32 (roundLiteral binary32 neg m x).toUInt32)
+  | _, .float neg m x, .primitive .float64 =>
+    some (.float64 (roundLiteral binary64 neg m x).toUInt64)
   | _, .text bs, .primitive .text => (String.fromUTF8? ⟨bs.toArray⟩).map .text
   | _, .bool b, .primitive .bool => some (.bool b)
   | _, .null, .primitive .null => some .null

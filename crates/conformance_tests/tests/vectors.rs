@@ -22,7 +22,9 @@
 //! - `candid_syntax` reads every `did` vector, with its imports: a rejected description must
 //!   be rejected, not for a resource limit, and an accepted one must give an interface that
 //!   agrees with the vector's -- the same names, each denoting an equivalent type, and the
-//!   same form of service declaration (`lean/Spec/Did.md`, Section 7).
+//!   same form of service declaration (`lean/Spec/Did.md`, Section 7). And it reads every
+//!   `parse` vector's text at its types: rejected, not for a resource limit, or as its
+//!   values.
 //!
 //! Like a runner, this reads strictly: an unknown key, kind or name is an error, never
 //! skipped.
@@ -110,7 +112,8 @@ fn conformance_vectors() {
         "decode (values read; values give back the bytes)",
         "decode (not in shortest form)",
         "coerce (values written, and read at to, alone and in context)",
-        "parse (values written)",
+        "parse (rejected)",
+        "parse (values read; values written)",
         "did (rejected)",
         "did (interface)",
         "did (interface, with imports)",
@@ -276,12 +279,29 @@ fn ask(vector: &Value, rust: &mut Rust) -> Result<&'static str, String> {
             let types = obj(&v["types"], &["table", "roots"]);
             let roots = types["roots"].as_array().ok_or("roots")?;
             well_formed_types(&types["table"], roots.iter())?;
-            if v["expect"] != "reject" {
-                let values = read_values(&obj(&v["expect"], &["values"])["values"])?;
-                write(read_header(&v["types"])?, &values)
-                    .map_err(|e| format!("the expected values cannot be written: {e}"))?;
+            let header = read_header(&v["types"])?;
+            let text = v["text"].as_str().ok_or("text")?;
+            let read = candid_syntax::read_arguments(
+                text,
+                header.table(),
+                header.types(),
+                &candid_syntax::Limits::default(),
+            );
+            if v["expect"] == "reject" {
+                return match read {
+                    Ok(values) => Err(format!("the text is read, as {values:?}")),
+                    Err(e) if e.rejection().is_resource_limit() => {
+                        Err(format!("rejected for a resource limit: {e}"))
+                    }
+                    Err(_) => Ok("parse (rejected)"),
+                };
             }
-            Ok("parse (values written)")
+            let values = read_values(&obj(&v["expect"], &["values"])["values"])?;
+            let got = read.map_err(|e| format!("the text is rejected: {e}"))?;
+            agree(got == values, || format!("read as {got:?}"))?;
+            write(header, &values)
+                .map_err(|e| format!("the expected values cannot be written: {e}"))?;
+            Ok("parse (values read; values written)")
         }
         "did" => {
             let keys: &[&str] = if vector.get("files").is_some() {

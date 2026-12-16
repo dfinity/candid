@@ -1,6 +1,6 @@
 # `crates/` — redesigned Rust implementation
 
-**Status: `candid_types`, `candid_binary`, `candid_value` and the `candid` facade started.** In a workspace of their own
+**Status: `candid_types`, `candid_binary`, `candid_value`, the `candid` facade and `candid_syntax` started.** In a workspace of their own
 ([Cargo.toml](Cargo.toml)):
 
 - `candid_types`: the type language of [lean/Candid/Types.lean](../lean/Candid/Types.lean)
@@ -15,12 +15,16 @@
 - `candid`: the facade. `CandidType` and the `TypeBuilder` it adds types to, for
   Rust's own types and through `#[derive(CandidType)]`; and argument lists, written and
   read;
+- `candid_syntax`: text, from [Text/](../lean/Candid/Text/) and
+  [Did/](../lean/Candid/Did/): `.did` descriptions, with imports, read into an interface;
+  and, with its `value` feature, values as text read at the receiver's types;
 - `conformance_tests`: not a library, but the one test that reads
   [conformance/vectors/](../conformance/vectors/) and asks each crate what it can answer:
   the `hash`, `wellformed`, `equivalent` and `subtype` vectors, every table the other vectors promise
   is well formed, every `decode` vector's message read at its types, every `coerce`
   vector written at `from` and read at `to` -- alone and in context -- and every value in
-  a vector written at its type, giving back the vector's bytes where nothing was coerced.
+  a vector written at its type, giving back the vector's bytes where nothing was coerced;
+  and every `did` vector's description, and every `parse` vector's text, read.
 
 Nothing here is published to crates.io. See [REWRITE.md](../REWRITE.md) for why this
 exists.
@@ -502,6 +506,36 @@ not yet proved.
       of text read without any, which `didc` needs and the spec leaves out
       (`lean/Spec/TextValues.md`, Section 1.1). It gives types, and the text is then
       elaborated at them as at any others, so there is one way to read a value.
+      As built so far: parsing and elaboration, without inference. `read_arguments`
+      reads text at a `TypeTable` and the argument types' slots, behind the `value`
+      feature: `candid_value` is not `no_std`, and the crate stays so without it.
+      Expressions are parsed by the parser types are, sharing its labels, field
+      numbering and depth, and keep a number's digits; elaboration converts them,
+      knowing the type. A float, always decimal, is rounded by Rust's own parser,
+      `f32::from_str` and `f64::from_str`, which rounds correctly and directly to each
+      format, in time linear in the digits, given the literal in scientific form with
+      its exponent clamped far past every format. There is no hexadecimal float literal:
+      `Candid.md` had them, as Motoko's own syntax does, but 0.10 rejects them and
+      Motoko reads no value text, so the spec, the model and the vectors dropped them
+      (`lean/Spec/TextValues.md`, Appendix B.1). As in the model, every annotation is
+      checked to hold, across every argument, before any argument is elaborated. The
+      model's `wellAnnotated` elaborates an annotation's expression and then looks
+      inside it again, so annotations nested `d` deep elaborate it `d` times; here
+      elaboration checks the annotations in what it ignores -- a value at `reserved`, a
+      field the type does not have -- so checking need not look inside what it has
+      elaborated, and each pass reads each expression once. An annotation's type is
+      flattened by the description's flattener, in an empty environment, so a name in it
+      is unbound. Its table is compared with the receiver's by `is_equivalent`, which
+      can take the product of the two tables' sizes: quadratic in the text only for an
+      annotation inside another, both large, which is left unbounded. `Limits::digits`
+      bounds the significant digits of an integer read at `nat` or `int`, at 10,000,
+      since converting from decimal is quadratic; a type of fixed width needs no
+      conversion. Expressions nest on the stack at up to 1,080 bytes a level, a
+      `record`'s, within the default depth's 300 KiB, once the annotation's type is
+      boxed. Checked by every `parse` vector, read and compared with its values. One
+      vector was added, which no earlier one told apart from checking only the
+      annotations elaboration reaches: an annotation inside an annotation's ignored
+      field.
    4. Printing values as text, and types and interfaces as descriptions. Checked by
       reading back: every value of a `parse`, `decode` or `coerce` vector, printed, reads
       back as itself at its type, but a NaN, which no literal denotes

@@ -122,6 +122,25 @@ impl<'a> Parser<'a> {
         self.position += n;
     }
 
+    /// Give back the token last taken.
+    pub(crate) fn back(&mut self) {
+        self.position -= 1;
+    }
+
+    /// `f`, one level deeper: past [`Limits::depth`], rejected as too deep.
+    pub(crate) fn deeper<T>(
+        &mut self,
+        f: impl FnOnce(&mut Self) -> Result<T, ReadError>,
+    ) -> Result<T, ReadError> {
+        if self.depth >= self.limits.depth {
+            return Err(ReadError::new(self.next_span(), Rejection::TooDeep));
+        }
+        self.depth += 1;
+        let t = f(self);
+        self.depth -= 1;
+        t
+    }
+
     /// An error at the next token: it is not what the grammar allows.
     pub(crate) fn unexpected(&self, expected: &'static str) -> ReadError {
         let found = match self.peek(0) {
@@ -169,7 +188,7 @@ impl<'a> Parser<'a> {
 
     /// After the opening punctuation of a list: items separated by `separator`,
     /// optionally ending with one, up to `close`.
-    fn separated<T>(
+    pub(crate) fn separated<T>(
         &mut self,
         separator: Punctuation,
         close: Punctuation,
@@ -190,13 +209,7 @@ impl<'a> Parser<'a> {
 
     /// `type` (`lean/Spec/Did.md`, Section 4.1), one level deeper.
     pub(crate) fn type_expression(&mut self) -> Result<TypeExpression, ReadError> {
-        if self.depth >= self.limits.depth {
-            return Err(ReadError::new(self.next_span(), Rejection::TooDeep));
-        }
-        self.depth += 1;
-        let t = self.type_expression_here();
-        self.depth -= 1;
-        t
+        self.deeper(Self::type_expression_here)
     }
 
     fn type_expression_here(&mut self) -> Result<TypeExpression, ReadError> {
@@ -219,7 +232,7 @@ impl<'a> Parser<'a> {
                 self.expect(Punctuation::LeftBrace)?;
                 let fields =
                     self.separated(Punctuation::Semicolon, Punctuation::RightBrace, |p| {
-                        p.field(false)
+                        p.field_type(false)
                     })?;
                 TypeKind::Record(number_fields(fields)?)
             }
@@ -227,14 +240,14 @@ impl<'a> Parser<'a> {
                 self.expect(Punctuation::LeftBrace)?;
                 let fields =
                     self.separated(Punctuation::Semicolon, Punctuation::RightBrace, |p| {
-                        p.field(true)
+                        p.field_type(true)
                     })?;
                 TypeKind::Variant(number_fields(fields)?)
             }
             TokenKind::Keyword(Keyword::Func) => self.func_type()?,
             TokenKind::Keyword(Keyword::Service) => TypeKind::Service(self.methods()?),
             _ => {
-                self.position -= 1;
+                self.back();
                 return Err(self.unexpected("a type"));
             }
         };
@@ -247,7 +260,7 @@ impl<'a> Parser<'a> {
     /// The label the next token is, if it is one, and its span: an integer literal
     /// without a sign, or a name, hashed. `Err` if it is one but out of range or not
     /// UTF-8.
-    fn label(&self) -> Option<Result<FieldId, ReadError>> {
+    pub(crate) fn label(&self) -> Option<Result<FieldId, ReadError>> {
         let span = self.next_span();
         match self.peek(0)? {
             TokenKind::Int(i) => match i.label() {
@@ -263,7 +276,7 @@ impl<'a> Parser<'a> {
 
     /// A `field` or `alternative`, with its span. In a variant, a label alone has type
     /// `null`; in a record, a type alone is positional.
-    fn field(
+    fn field_type(
         &mut self,
         variant: bool,
     ) -> Result<(Option<FieldId>, Span, TypeExpression), ReadError> {
@@ -353,7 +366,7 @@ impl<'a> Parser<'a> {
 
     /// The `name` the next token is, if it is one: an identifier, or a text literal, which
     /// must be UTF-8.
-    fn name(&self) -> Option<Result<String, ReadError>> {
+    pub(crate) fn name(&self) -> Option<Result<String, ReadError>> {
         let span = self.next_span();
         match self.peek(0)? {
             TokenKind::Identifier(s) => Some(Ok(s.to_string())),
@@ -422,9 +435,9 @@ impl<'a> Parser<'a> {
 
 /// Give positional fields their ids, then reject a repeated one. A positional field takes
 /// 0 first, and one more than the field before it otherwise.
-fn number_fields(
-    fields: Vec<(Option<FieldId>, Span, TypeExpression)>,
-) -> Result<Vec<(FieldId, TypeExpression)>, ReadError> {
+pub(crate) fn number_fields<T>(
+    fields: Vec<(Option<FieldId>, Span, T)>,
+) -> Result<Vec<(FieldId, T)>, ReadError> {
     let mut previous: Option<u32> = None;
     let mut numbered = Vec::with_capacity(fields.len());
     let mut spans = Vec::with_capacity(fields.len());

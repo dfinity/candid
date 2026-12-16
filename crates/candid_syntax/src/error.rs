@@ -146,8 +146,12 @@ pub enum Rejection {
     DuplicateParameter(String),
     /// Two methods of one service with this name.
     DuplicateMethod(String),
-    /// A field, parameter, method or import path that is not UTF-8.
+    /// A field, parameter, method or import path that is not UTF-8, or a text literal
+    /// read as a `text` value.
     NotUtf8,
+    /// A `principal`, `service` or `func` whose text literal is not the textual form of a
+    /// principal (`lean/Spec/TextValues.md`, Appendix A).
+    NotPrincipal,
 
     // Meaning (`lean/Spec/Did.md`, Sections 5.2, 5.3 and 6).
     /// A type name defined twice.
@@ -177,9 +181,29 @@ pub enum Rejection {
     /// constructor.
     ImportedConstructor(String),
 
-    // Resource limits (`lean/Spec/Did.md`, Section 8).
-    /// Types nested deeper than [`Limits::depth`](crate::Limits::depth).
+    // Values at their types (`lean/Spec/TextValues.md`, Section 5).
+    /// A value that no rule gives a meaning at the type it is read at: `1` at `text`, or
+    /// `5` at `opt nat`.
+    NotOfType,
+    /// An integer literal outside the range of the integer type it is read at.
+    OutOfRange,
+    /// A record without this field, whose type does not accept `null`.
+    MissingField(FieldId),
+    /// A variant whose alternative, of this id, the variant type does not have.
+    UnknownAlternative(FieldId),
+    /// Fewer arguments than types, and the type of the argument at this position, counted
+    /// from 0, does not accept `null`.
+    MissingArgument(usize),
+    /// An annotation whose type is not the type its value is read at.
+    NotEquivalent,
+
+    // Resource limits (`lean/Spec/Did.md`, Section 8, and `lean/Spec/TextValues.md`,
+    // Section 7).
+    /// Types, or values, nested deeper than [`Limits::depth`](crate::Limits::depth).
     TooDeep,
+    /// An integer with more significant digits than
+    /// [`Limits::digits`](crate::Limits::digits).
+    TooManyDigits,
     /// An import graph of more descriptions than
     /// [`Limits::descriptions`](crate::Limits::descriptions).
     TooManyDescriptions,
@@ -194,7 +218,10 @@ impl Rejection {
     pub fn is_resource_limit(&self) -> bool {
         matches!(
             self,
-            Rejection::TooDeep | Rejection::TooManyDescriptions | Rejection::TooMuchText
+            Rejection::TooDeep
+                | Rejection::TooManyDigits
+                | Rejection::TooManyDescriptions
+                | Rejection::TooMuchText
         )
     }
 }
@@ -226,7 +253,24 @@ impl fmt::Display for Rejection {
             Rejection::DuplicateField(id) => write!(f, "field id {id} occurs twice"),
             Rejection::DuplicateParameter(name) => write!(f, "parameter {name:?} occurs twice"),
             Rejection::DuplicateMethod(name) => write!(f, "method {name:?} occurs twice"),
-            Rejection::NotUtf8 => f.write_str("a name must be UTF-8"),
+            Rejection::NotUtf8 => f.write_str("text that must be UTF-8 is not"),
+            Rejection::NotPrincipal => f.write_str("not the textual form of a principal"),
+            Rejection::NotOfType => f.write_str("the value is not of the type it is read at"),
+            Rejection::OutOfRange => f.write_str("the number is out of its type's range"),
+            Rejection::MissingField(id) => write!(
+                f,
+                "field {id} is missing, and its type does not accept null"
+            ),
+            Rejection::UnknownAlternative(id) => {
+                write!(f, "the variant type has no alternative {id}")
+            }
+            Rejection::MissingArgument(i) => write!(
+                f,
+                "argument {i} is missing, and its type does not accept null"
+            ),
+            Rejection::NotEquivalent => {
+                f.write_str("the annotation's type is not the type the value is read at")
+            }
             Rejection::DuplicateDefinition(name) => write!(f, "type {name} is defined twice"),
             Rejection::PrimitiveTypeName(name) => {
                 write!(f, "{name} is the name of a primitive type")
@@ -252,7 +296,10 @@ impl fmt::Display for Rejection {
                     "{path:?} is imported as a service, and declares a constructor"
                 )
             }
-            Rejection::TooDeep => f.write_str("types nest deeper than the limit"),
+            Rejection::TooDeep => f.write_str("types or values nest deeper than the limit"),
+            Rejection::TooManyDigits => {
+                f.write_str("an integer has more significant digits than the limit")
+            }
             Rejection::TooManyDescriptions => {
                 f.write_str("the import graph has more descriptions than the limit")
             }
