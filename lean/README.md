@@ -356,6 +356,15 @@ are panics in 0.10.
 written, and `flatten` interns it into a table, which is half of the `.did` work below.
 Names are kept in the syntax but resolve in an empty environment, so a name is rejected.
 
+**Inference, later.** Text read without types has its types inferred
+([Spec/TextValues.md](Spec/TextValues.md), Section 6;
+[Candid/Text/Infer.lean](Candid/Text/Infer.lean)), then is elaborated at them like any
+other. A vector's element type is the join of its elements', and an annotation's type is
+marked as written, which joins only with a type that fits it: the marks are what make
+inference complete, choosing no type its own text is rejected at. The `infer` vectors
+check it, and the oracle checks completeness on the text of every `parse` and `infer`
+vector (`completenessDisagreement`).
+
 ## What slice 7 established
 
 **Descriptions, specified first.** [Spec/Did.md](Spec/Did.md) is the second section of
@@ -508,8 +517,8 @@ cover what actually breaks in production:
       rejects for lack of resources. The model's decoder stops at `costlyLimit`
       values, so the oracle can tell a message it cannot afford, such as those of
       `test/spacebomb.test.did`, from one it answers
-- [x] Textual value syntax — lexing, parsing and elaboration at a type, after
-      [Spec/TextValues.md](Spec/TextValues.md)
+- [x] Textual value syntax — lexing, parsing, elaboration at a type, and inference of
+      the types of text read without any, after [Spec/TextValues.md](Spec/TextValues.md)
 - [x] `.did` descriptions — the type syntax, definitions, services and imports, after
       [Spec/Did.md](Spec/Did.md)
 
@@ -566,6 +575,7 @@ Named here so they are obligations rather than oversights.
   has the type it was elaborated at, and that it terminates are stated in
   [Spec/TextValues.md](Spec/TextValues.md), Section 5.10. Termination holds by
   construction, since it recurses on the expression; the other two are not proved.
+  Nor is inference's completeness (Section 6.4), which the oracle checks instead.
 - **Verso.** Deliberately not yet: bundling an undocumented doc toolchain into the
   work whose purpose was de-risking the build would have doubled the unknowns. The
   spec is Markdown, and whether to move it is open

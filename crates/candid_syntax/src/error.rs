@@ -196,14 +196,19 @@ pub enum Rejection {
     MissingArgument(usize),
     /// An annotation whose type is not the type its value is read at.
     NotEquivalent,
+    /// Read without types: an element of a vector whose type does not join the types of the
+    /// elements before it (`lean/Spec/TextValues.md`, Section 6.3).
+    NoJoin,
 
     // Resource limits (`lean/Spec/Did.md`, Section 8, and `lean/Spec/TextValues.md`,
-    // Section 7).
+    // Section 8).
     /// Types, or values, nested deeper than [`Limits::depth`](crate::Limits::depth).
     TooDeep,
     /// An integer with more significant digits than
     /// [`Limits::digits`](crate::Limits::digits).
     TooManyDigits,
+    /// Values that would take more than [`Limits::values`](crate::Limits::values) to build.
+    TooManyValues,
     /// An import graph of more descriptions than
     /// [`Limits::descriptions`](crate::Limits::descriptions).
     TooManyDescriptions,
@@ -220,6 +225,7 @@ impl Rejection {
             self,
             Rejection::TooDeep
                 | Rejection::TooManyDigits
+                | Rejection::TooManyValues
                 | Rejection::TooManyDescriptions
                 | Rejection::TooMuchText
         )
@@ -271,6 +277,9 @@ impl fmt::Display for Rejection {
             Rejection::NotEquivalent => {
                 f.write_str("the annotation's type is not the type the value is read at")
             }
+            Rejection::NoJoin => {
+                f.write_str("the element's type does not join the types of the elements before it")
+            }
             Rejection::DuplicateDefinition(name) => write!(f, "type {name} is defined twice"),
             Rejection::PrimitiveTypeName(name) => {
                 write!(f, "{name} is the name of a primitive type")
@@ -300,6 +309,7 @@ impl fmt::Display for Rejection {
             Rejection::TooManyDigits => {
                 f.write_str("an integer has more significant digits than the limit")
             }
+            Rejection::TooManyValues => f.write_str("the values are more than the limit"),
             Rejection::TooManyDescriptions => {
                 f.write_str("the import graph has more descriptions than the limit")
             }

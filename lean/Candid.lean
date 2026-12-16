@@ -20,6 +20,7 @@ import Candid.Text.Lex
 import Candid.Text.Parse
 import Candid.Text.Flatten
 import Candid.Text.Elaborate
+import Candid.Text.Infer
 import Candid.Did.Parse
 import Candid.Did.Import
 import Candid.Did.Check

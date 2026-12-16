@@ -81,6 +81,9 @@ inductive Assertion where
   /-- `text`, read as an argument sequence at `types` (`lean/Spec/TextValues.md`), is
   the values `want`, one per type, or is rejected when `want` is `none`. -/
   | parse (text : String) (types : TypeSequence) (want : Option (List Value))
+  /-- `text`, read without types (`lean/Spec/TextValues.md`, Section 6), infers the types
+  `want`, up to equivalence, and is their values, or is rejected when `want` is `none`. -/
+  | infer (text : String) (want : Option (TypeSequence × List Value))
   /-- `text`, read as a description (`lean/Spec/Did.md`) at `main.did`, with `files` the
   descriptions it can import, by location, means the interface `want`, up to
   equivalence of types, or is rejected when `want` is `none`. -/
@@ -200,6 +203,10 @@ def expectValuesToJson : Option (List Value) → Json
   | some vs => .mkObj [("values", .arr (vs.map valueToJson).toArray)]
   | none => .str "reject"
 
+def expectInferredToJson : Option (TypeSequence × List Value) → Json
+  | some (ts, vs) => .mkObj [("types", ts.toJson), ("values", .arr (vs.map valueToJson).toArray)]
+  | none => .str "reject"
+
 def InterfaceFixture.toJson (i : InterfaceFixture) : Json :=
   .mkObj [("table", .arr (i.table.entries.map Composite.toJson)),
     ("types", .arr (i.types.map fun (n, s) => Json.arr #[.str n, s.toJson]).toArray),
@@ -244,6 +251,8 @@ def Vector.render (v : Vector) : String :=
   | .parse text ts want =>
     head "parse" ++ field "text" (.str text) ++ field "types" ts.toJson ++
       field "expect" (expectValuesToJson want) ++ "}"
+  | .infer text want =>
+    head "infer" ++ field "text" (.str text) ++ field "expect" (expectInferredToJson want) ++ "}"
   | .did text files want =>
     let filesField := if files.isEmpty then "" else
       field "files" (.arr (files.map fun (l, t) => Json.arr #[.str l, .str t]).toArray)
@@ -486,6 +495,15 @@ def Vector.fromJson? (j : Json) : Except String Vector := do
       return .parse (← (← j.getObjVal? "text").getStr?)
         (← TypeSequence.fromJson? (← j.getObjVal? "types"))
         (← expectValuesFromJson? (← j.getObjVal? "expect"))
+    | "infer" =>
+      expectKeys j ["id", "kind", "text", "expect"]
+      let expect ← j.getObjVal? "expect"
+      let want ← if expect == .str "reject" then pure none else do
+        expectKeys expect ["types", "values"]
+        let ts ← TypeSequence.fromJson? (← expect.getObjVal? "types")
+        let vs ← (← (← expect.getObjVal? "values").getArr?).toList.mapM valueFromJson?
+        pure (some (ts, vs))
+      return .infer (← (← j.getObjVal? "text").getStr?) want
     | "did" =>
       let files ← match j.getObjVal? "files" with
         | .error _ => do
@@ -607,6 +625,22 @@ def Assertion.disagreement : Assertion → Option String
         if got == want then none
         else some s!"got {(expectValuesToJson got).compress}, want {(expectValuesToJson want).compress}"
     | none => some "a type is malformed, so reading text at it is not defined"
+  | .infer text want =>
+    match Text.readInferred text, want with
+    | none, none => none
+    | some _, none => some "accepted, want reject"
+    | none, some _ => some "rejected, want types and values"
+    | some (G, gs, gvs), some (ts, wvs) =>
+      match ts.check? with
+      | none => some "the expected types are malformed"
+      | some ⟨W, ws⟩ =>
+        let ws := ws.map (·.1)
+        if !oneOfEach W ws (some wvs) then some "the expected values are not one of each type"
+        else if gs.length != ws.length || !(gs.zip ws).all fun (g, w) => equivSlots G W g w then
+          s!"inferred types other than the expected ones"
+        else if gvs != wvs then
+          some s!"got {(expectValuesToJson gvs).compress}, want {(expectValuesToJson wvs).compress}"
+        else none
   | .did text files want =>
     let got := Did.readDescriptionIn files text
     match got, want with
@@ -654,6 +688,50 @@ def Assertion.onItsOwnDisagreement : Assertion → Option String
     | some g, some w =>
       (interfaceDifference g w.table { table := w.table.raw, types := w.types, service := w.service }).map
         (s!"reading each import again on its own gives another interface: {·}")
+  | _ => none
+
+/-! ## Completeness of inference
+
+What inference chooses, elaboration accepts (`lean/Spec/TextValues.md`, Section 6.4):
+if every argument infers a type, is well-annotated, and has only UTF-8 text literals
+outside its annotations, the text reads at the types inferred. The claim is checked here,
+on the text of every `parse` and `infer` vector, rather than proved. -/
+
+mutual
+
+/-- Every text literal outside an annotation is UTF-8. One inside an annotation is
+elaborated at the annotation's type, which well-annotatedness covers. -/
+def textIsUTF8 : Text.Expression → Bool
+  | .text bs => (String.fromUTF8? ⟨bs.toArray⟩).isSome
+  | .opt e | .variant _ e => textIsUTF8 e
+  | .vec es => textIsUTF8List es
+  | .record fs => textIsUTF8Fields fs
+  | _ => true
+
+def textIsUTF8List : List Text.Expression → Bool
+  | [] => true
+  | e :: es => textIsUTF8 e && textIsUTF8List es
+
+def textIsUTF8Fields : List (FieldId × Text.Expression) → Bool
+  | [] => true
+  | (_, e) :: fs => textIsUTF8 e && textIsUTF8Fields fs
+
+end
+
+/-- Where inference chooses types its own text is rejected at. -/
+def completenessDisagreement (text : String) : Option String :=
+  match Text.parseArguments text with
+  | .error _ => none
+  | .ok es =>
+    match es.mapM Text.infer with
+    | none => none
+    | some _ =>
+      if es.all Text.wellAnnotated && es.all textIsUTF8 && (Text.readInferred text).isNone then
+        some "inference chose types at which the text is rejected"
+      else none
+
+def Assertion.completenessDisagreement : Assertion → Option String
+  | .parse text _ _ | .infer text _ => Oracle.completenessDisagreement text
   | _ => none
 
 /-! ## One pass
