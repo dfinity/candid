@@ -421,3 +421,40 @@ fn nested_annotations_take_linear_time() {
         "one annotation: {one:?}; 120: {nested:?}"
     );
 }
+
+/// An annotation that elaboration ignores is checked without building its value
+/// (`Mode::Check` in `elaborate.rs`). `n` empty records under a record type of `n` optional
+/// fields would build `n * n` fields; checked, they take time linear in the text. The
+/// fields a record must give are still checked, at each record of the type, and so is
+/// every element of a vector, not only the first.
+#[test]
+fn ignored_annotations_build_nothing() {
+    extern crate std;
+    let text = |n: usize, field: &str| {
+        let fields: Vec<String> = (0..n).map(|i| format!("f{i} : opt nat")).collect();
+        format!(
+            "((vec {{ {} }} : vec record {{ {}; {field} }}))",
+            vec!["record { r = 1 }"; n].join("; "),
+            fields.join("; ")
+        )
+    };
+    let time = |n: usize| {
+        let text = text(n, "r : nat");
+        let start = std::time::Instant::now();
+        assert_eq!(read(&text, &[]).unwrap(), vec![]);
+        start.elapsed()
+    };
+    let small = time(2_000);
+    let large = time(16_000);
+    assert!(
+        large < small * 20,
+        "2,000 records: {small:?}; 16,000: {large:?}"
+    );
+    let e = read(&text(10, "required : nat"), &[]).unwrap_err();
+    assert_eq!(
+        e.rejection(),
+        &Rejection::MissingField(candid_types::hash_field_name("required"))
+    );
+    let e = read("((vec { 1; \"x\" } : vec nat))", &[]).unwrap_err();
+    assert_eq!(e.rejection(), &Rejection::NotOfType);
+}

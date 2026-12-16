@@ -241,6 +241,8 @@ def textArgumentChecks : List Vector :=
       "missing arguments of type opt and null (5.9)"
   , rejects "()" (primitives [nat]) "a missing argument of type nat (5.9)"
   , rejects "(1, (2 : text))" (primitives [nat]) "an ignored argument must be well-annotated (5.9)"
+  , rejects "(1, (vec { 1; \"x\" } : vec nat))" (primitives [nat])
+      "every element under an ignored annotation is checked, not only the first (5.1)"
   , rejects "(1) 2" (primitives [nat]) "input after the arguments" ]
 
 def textChecks : List Vector :=
