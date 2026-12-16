@@ -279,7 +279,10 @@ workspace, not a member of the root one.
 A `decode` vector is asked through `IDLArgs::from_bytes_with_types`, and the result
 compared by encoding, as for `coerce`. A `parse` vector is asked the way `candid_parser`'s
 own test runner reads text: `candid_parser::parse_idl_args`, then
-`IDLArgs::annotate_types` with the parser's rules (`from_parser`). A panic is a
+`IDLArgs::annotate_types` with the parser's rules (`from_parser`). An `infer` vector is
+asked the way `didc encode` reads text without a description: `parse_idl_args`, then
+`IDLArgs::to_bytes`, which writes each value as it is at the types `IDLArgs::get_types`
+gives; the text is accepted if those bytes decode at those types. A panic is a
 disagreement. A `did` vector is written to a directory of its own, the text as
 `main.did` beside its `files`, and read with `candid_parser::check_file`, so imports
 resolve as they would on disk. An import of a file the vector does not hold is

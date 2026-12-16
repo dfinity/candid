@@ -161,6 +161,8 @@ impl<'a> Elaborator<'a> {
                     Ok(built(Value::Vec(values)))
                 }
                 (E::Blob(bytes), Some(Composite::Vec(Slot::Primitive(Primitive::Nat8)))) => {
+                    // A value for each byte, as for the elements of a `vec nat8`.
+                    self.count(bytes.len() as u64, e.span, mode)?;
                     Ok(built(Value::Blob(bytes.clone())))
                 }
                 (E::Record(fields), Some(Composite::Record(types))) => {

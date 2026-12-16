@@ -658,6 +658,23 @@ mod without_types {
             &filled[read_within(filled, 5).unwrap_err().span().start..][..9],
             "record {}"
         );
+        // A blob counts a value for each byte, as `vec { 97; 98 }` does: three values.
+        assert!(read_within("(blob \"ab\")", 3).is_ok());
+        assert_eq!(
+            read_within("(blob \"ab\")", 2).unwrap_err().rejection(),
+            &Rejection::TooManyValues
+        );
+        let blob = table(vec![Composite::Vec(Slot::NAT8)]);
+        let blob_slot = [Slot::Ref(TypeRef::new(0))];
+        for text in ["(blob \"ab\")", "(vec { 97; 98 })"] {
+            assert!(read_arguments(text, &blob, &blob_slot, &limits(3)).is_ok());
+            assert_eq!(
+                read_arguments(text, &blob, &blob_slot, &limits(2))
+                    .unwrap_err()
+                    .rejection(),
+                &Rejection::TooManyValues
+            );
+        }
         // At the receiver's types: a missing argument filled with `null` counts too.
         let t = table(vec![Composite::Opt(Slot::NAT)]);
         let at = |n| read_arguments("(1)", &t, &[Slot::NAT, OPT_NAT], &limits(n));

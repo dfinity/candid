@@ -185,87 +185,91 @@ const KNOWN: &[(&str, &str)] = &[
         "`IDLArgs::annotate_types` slices `types[args.len()..]`, which panics when there are more arguments than types",
     ),    (
         "infer: null joins an option (6.3)",
-        "0.10 types a vector by its first element (`IDLValue::value_ty`), and the others must have that type",
+        "0.10 types a vector by its first element (`IDLValue::value_ty`), and `IDLArgs::to_bytes` writes each value as it is, so an element of another type makes bytes that do not decode",
     ),
     (
         "infer: options join inside options (6.3)",
-        "0.10 types a vector by its first element (`IDLValue::value_ty`), and the others must have that type",
+        "0.10 types a vector by its first element (`IDLValue::value_ty`), and `IDLArgs::to_bytes` writes each value as it is, so an element of another type makes bytes that do not decode",
     ),
     (
         "infer: empty joins anything (6.3)",
-        "0.10 types a vector by its first element (`IDLValue::value_ty`), and the others must have that type",
+        "0.10 types a vector by its first element (`IDLValue::value_ty`), and `IDLArgs::to_bytes` writes each value as it is, so an element of another type makes bytes that do not decode",
     ),
     (
         "infer: an empty vector joins a blob (6.3)",
-        "0.10 types a vector by its first element (`IDLValue::value_ty`), and the others must have that type",
+        "0.10 types a vector by its first element (`IDLValue::value_ty`), and `IDLArgs::to_bytes` writes each value as it is, so an element of another type makes bytes that do not decode",
     ),
     (
         "infer: a record without an optional field is filled with null (6.3)",
-        "0.10 types a vector by its first element (`IDLValue::value_ty`), and the others must have that type",
+        "0.10 types a vector by its first element (`IDLValue::value_ty`), and `IDLArgs::to_bytes` writes each value as it is, so an element of another type makes bytes that do not decode",
     ),
     (
         "infer: variants join their alternatives (6.3)",
-        "0.10 types a vector by its first element (`IDLValue::value_ty`), and the others must have that type",
+        "0.10 types a vector by its first element (`IDLValue::value_ty`), and `IDLArgs::to_bytes` writes each value as it is, so an element of another type makes bytes that do not decode",
     ),
     (
         "infer: null fits a written option (6.3)",
-        "0.10 types a vector by its first element (`IDLValue::value_ty`), and the others must have that type",
+        "0.10 types a vector by its first element (`IDLValue::value_ty`), and `IDLArgs::to_bytes` writes each value as it is, so an element of another type makes bytes that do not decode",
     ),
     (
         "infer: vec empty fits a written vec nat (6.3)",
-        "0.10 types a vector by its first element (`IDLValue::value_ty`), and the others must have that type",
+        "0.10 types a vector by its first element (`IDLValue::value_ty`), and `IDLArgs::to_bytes` writes each value as it is, so an element of another type makes bytes that do not decode",
     ),
     (
         "infer: a field a written record lacks is ignored (6.3)",
-        "0.10 types a vector by its first element (`IDLValue::value_ty`), and the others must have that type",
+        "0.10 types a vector by its first element (`IDLValue::value_ty`), and `IDLArgs::to_bytes` writes each value as it is, so an element of another type makes bytes that do not decode",
     ),
     (
         "infer: a written option accepts null, so a record without it is filled (6.3)",
-        "0.10 types a vector by its first element (`IDLValue::value_ty`), and the others must have that type",
+        "0.10 types a vector by its first element (`IDLValue::value_ty`), and `IDLArgs::to_bytes` writes each value as it is, so an element of another type makes bytes that do not decode",
     ),
     (
         "infer: every expression that is not an annotation fits reserved (6.3)",
-        "0.10 types a vector by its first element (`IDLValue::value_ty`), and the others must have that type",
+        "0.10 types a vector by its first element (`IDLValue::value_ty`), and `IDLArgs::to_bytes` writes each value as it is, so an element of another type makes bytes that do not decode",
     ),
     (
         "infer: a variant fits a written variant with its alternative (6.3)",
-        "0.10 types a vector by its first element (`IDLValue::value_ty`), and the others must have that type",
+        "0.10 types a vector by its first element (`IDLValue::value_ty`), and `IDLArgs::to_bytes` writes each value as it is, so an element of another type makes bytes that do not decode",
     ),
     (
         "infer: a field joined into a written reserved accepts null from then on (6.3)",
-        "0.10 types a vector by its first element (`IDLValue::value_ty`), and the others must have that type",
+        "0.10 types a vector by its first element (`IDLValue::value_ty`), and `IDLArgs::to_bytes` writes each value as it is, so an element of another type makes bytes that do not decode",
     ),
     (
         "infer: a blob fits reserved (6.3)",
-        "0.10 types a vector by its first element (`IDLValue::value_ty`), and the others must have that type",
+        "0.10 types a vector by its first element (`IDLValue::value_ty`), and `IDLArgs::to_bytes` writes each value as it is, so an element of another type makes bytes that do not decode",
     ),
     (
         "infer: a blob does not fit vec reserved, which it does not elaborate at (6.3)",
-        "0.10 types a vector by its first element, and re-annotates an annotated value at it, which turns a `vec reserved` into a blob",
+        "0.10 types a vector by its first element (`IDLValue::value_ty`), and `IDLArgs::to_bytes` writes each value as it is, without checking it against that type; these bytes happen to decode",
+    ),
+    (
+        "infer: an option joins null (6.3)",
+        "0.10 types a vector by its first element (`IDLValue::value_ty`), and `IDLArgs::to_bytes` writes each value as it is, so an element of another type makes bytes that do not decode",
+    ),
+    (
+        "infer: a service does not join a principal (6.3)",
+        "0.10 types a vector by its first element (`IDLValue::value_ty`), and `IDLArgs::to_bytes` writes each value as it is, without checking it against that type; these bytes happen to decode",
+    ),
+    (
+        "infer: a field only one record has must accept null, even beside a written option (6.3)",
+        "0.10 types a vector by its first element (`IDLValue::value_ty`), and `IDLArgs::to_bytes` writes each value as it is, without checking it against that type; these bytes happen to decode",
     ),
     (
         "infer: service {} fits a written service type (6.3)",
-        "0.10 types a vector by its first element (`IDLValue::value_ty`), and the others must have that type",
-    ),
-    (
-        "infer: a field only one record has must accept null (6.3)",
-        "0.10 types a vector by its first element, and encoding a record at a record type drops the fields the type lacks",
-    ),
-    (
-        "infer: a record must give the fields a written record requires (6.3)",
-        "0.10 types a vector by its first element, and encoding a record at a record type drops the fields the type lacks",
+        "0.10 types a vector by its first element (`IDLValue::value_ty`)",
     ),
     (
         "infer: int does not fit a written nat (6.3)",
-        "0.10 types a vector by its first element, and a number without an annotation takes whatever integer type it is encoded at",
+        "0.10 types a vector by its first element (`IDLValue::value_ty`), and `IDLArgs::to_bytes` writes each value as it is, without checking it against that type; these bytes happen to decode",
     ),
     (
         "infer: a blob does not join a vector of int (6.3)",
-        "0.10 types a vector by its first element, and a number without an annotation takes whatever integer type it is encoded at",
+        "0.10 types a vector by its first element (`IDLValue::value_ty`), and `IDLArgs::to_bytes` writes each value as it is, without checking it against that type; these bytes happen to decode",
     ),
     (
         "infer: int does not fit a written nat, either side (6.3)",
-        "0.10 types a vector by its first element, and re-annotates an annotated value at it, which turns a `nat` into an `int`",
+        "0.10 types a vector by its first element (`IDLValue::value_ty`), and `IDLArgs::to_bytes` writes each value as it is, without checking it against that type; these bytes happen to decode",
     ),
 ];
 
@@ -504,11 +508,13 @@ fn parse(v: &Value) -> Result<Outcome> {
     }
 }
 
-/// Read the text without types, as `didc encode` does without a description: parse an
-/// argument sequence, take the types its values have (`IDLArgs::get_types`, 0.10's
-/// inference), and encode the values at them, which rejects values that do not have
-/// those types. The types must each be equivalent to the vector's; the values, decoded
-/// back from the bytes, are compared as for `decode`. A panic is a disagreement.
+/// Read the text without types, as `didc encode` does without a description
+/// (`tools/didc/src/main.rs`): parse an argument sequence and encode it with
+/// `IDLArgs::to_bytes`, which writes each value at the type it has (`IDLValue::value_ty`,
+/// 0.10's inference) without annotating the values at it. Text is accepted if those bytes
+/// then decode at those types, as a receiver of `didc`'s output would decode them. The
+/// types must each be equivalent to the vector's; the values decoded are compared as for
+/// `decode`. A panic is a disagreement.
 fn infer(v: &Value) -> Result<Outcome> {
     let text = string(&v["text"])?;
     let expect = &v["expect"];
@@ -521,9 +527,7 @@ fn infer(v: &Value) -> Result<Outcome> {
         let args = candid_parser::parse_idl_args(text).map_err(|e| e.to_string())?;
         let types = args.get_types();
         let empty = TypeEnv::new();
-        let bytes = args
-            .to_bytes_with_types(&empty, &types)
-            .map_err(|e| e.to_string())?;
+        let bytes = args.to_bytes().map_err(|e| e.to_string())?;
         let values =
             IDLArgs::from_bytes_with_types(&bytes, &empty, &types).map_err(|e| e.to_string())?;
         Ok::<_, String>((types, values.args))

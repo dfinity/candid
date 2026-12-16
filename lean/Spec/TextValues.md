@@ -818,7 +818,7 @@ from 0.10 is a proposed change to 0.10, or a decision this draft still has to ma
 | A raw tab, line break, other C0 control character or U+007F in a text literal | accepted | rejected |
 | `record { query = 1 }` | rejected: `query` is a keyword | accepted: a field named `query` |
 | `(vec { null; opt 1 })` without types | rejected: a vector has its first element's type | `(vec opt int)` ([6.3](#63-joining-types)) |
-| `(vec { record {}; record { a = 1 } })` without types | `(vec record {})`, and `a` is dropped | rejected: `int` does not accept `null` |
+| `(vec { service "aaaaa-aa"; principal "aaaaa-aa" })` without types | accepted: each value is written as it is, and a principal's bytes are a service's | rejected: `principal` does not join `service {}` |
 | `(vec { (1 : nat); 2 })` without types | `(vec nat)`: an unannotated number takes the vector's type | rejected: `int` does not fit `nat` |
 
 `candid_parser` also builds a `String` from bytes that may not be UTF-8 before it checks

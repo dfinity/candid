@@ -104,8 +104,9 @@ pub struct Limits {
     pub digits: usize,
     /// The most values text may be read as: each argument, field, element, alternative
     /// and `opt`'s content, the `null`s that fill missing fields and arguments among them.
-    /// An annotation that elaboration ignores is checked without building its value, and
-    /// counts nothing.
+    /// A blob counts a value for each byte, as a `vec nat8` written element by element
+    /// does, and as `candid_binary` counts one. An annotation that elaboration ignores is
+    /// checked without building its value, and counts nothing.
     ///
     /// A field the text leaves out is filled with `null`, so a few bytes can stand for a
     /// whole record type, many times over: 10,000 empty records, read as records of
