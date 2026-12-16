@@ -245,8 +245,122 @@ def textArgumentChecks : List Vector :=
       "every element under an ignored annotation is checked, not only the first (5.1)"
   , rejects "(1) 2" (primitives [nat]) "input after the arguments" ]
 
+/-! ## Inference (Section 6)
+
+`infer` vectors: text read without types, the types it infers and the values it reads as
+there. -/
+
+def infers (text : String) (ts : TypeSequence) (vs : List Value) (id : String) : Vector :=
+  ⟨s!"infer: {id}", .infer text (some (ts, vs))⟩
+
+def rejectsInferred (text : String) (id : String) : Vector :=
+  ⟨s!"infer: {id}", .infer text none⟩
+
+def textInferenceChecks : List Vector :=
+  [ infers "()" (primitives []) [] "no arguments, no types (6.2)"
+  , infers "(1, -2, 1.5)" (primitives [int, int, float64])
+      [.int 1, .int (-2), .float64 0x3ff8000000000000] "a number is int, a float float64 (6.2)"
+  , infers "(\"a\", true, null)" (primitives [text, bool, null]) [.text "a", .bool true, .null]
+      "text, a boolean and null (6.2)"
+  , infers "(opt 1)" (oneOf (.opt int)) [.opt (.int 1)] "an option (6.2)"
+  , infers "(vec {})" (oneOf (.vec empty)) [.vec []] "an empty vector is a vector of empty (6.2)"
+  , infers "(blob \"ab\")" (oneOf (.vec nat8)) [.vec [.nat8 97, .nat8 98]] "a blob (6.2)"
+  , infers "(record { 1; \"x\" })" (oneOf (.record [(0, int), (1, text)]))
+      [.record [(0, .int 1), (1, .text "x")]] "a record, positional fields numbered (6.2)"
+  , infers "(variant { a = 1 })" (oneOf (variantOf [("a", int)])) [.variant (hashFieldName "a") (.int 1)]
+      "a variant has the one alternative written (6.2)"
+  , infers "(principal \"aaaaa-aa\", service \"aaaaa-aa\", func \"aaaaa-aa\".m)"
+      (typesOf do return [principal, ← intern (.service []), ← intern (.func [] [] [])])
+      [.principal [], .service [], .func [] "m"] "references: principal, service {}, func () -> () (6.2)"
+  , infers "(vec { null; opt 1 })" (typesOf do return [← intern (.vec (← intern (.opt int)))])
+      [.vec [.null, .opt (.int 1)]] "null joins an option (6.3)"
+  , infers "(vec { opt 1; null })" (typesOf do return [← intern (.vec (← intern (.opt int)))])
+      [.vec [.opt (.int 1), .null]] "an option joins null (6.3)"
+  , infers "(vec { opt null; opt opt 1 })"
+      (typesOf do return [← intern (.vec (← intern (.opt (← intern (.opt int)))))])
+      [.vec [.opt .null, .opt (.opt (.int 1))]] "options join inside options (6.3)"
+  , infers "(vec { vec {}; vec { 1 } })" (typesOf do return [← intern (.vec (← intern (.vec int)))])
+      [.vec [.vec [], .vec [.int 1]]] "empty joins anything (6.3)"
+  , infers "(vec { vec {}; blob \"a\" })" (typesOf do return [← intern (.vec (← intern (.vec nat8)))])
+      [.vec [.vec [], .vec [.nat8 97]]] "an empty vector joins a blob (6.3)"
+  , rejectsInferred "(vec { blob \"a\"; vec { 1 } })" "nat8 does not join int (6.3)"
+  , rejectsInferred "(vec { 1; \"a\" })" "int does not join text (6.3)"
+  , rejectsInferred "(vec { 1; 1.5 })" "int does not join float64 (6.3)"
+  , infers "(vec { record {}; record { a = opt 1 } })"
+      (typesOf do return [← intern (.vec (← intern (recordOf [("a", ← intern (.opt int))])))])
+      [.vec [.record [(hashFieldName "a", .null)], .record [(hashFieldName "a", .opt (.int 1))]]]
+      "a record without an optional field is filled with null (6.3)"
+  , infers "(vec { record { a = 1; b = null }; record { a = 2 } })"
+      (typesOf do return [← intern (.vec (← intern (recordOf [("a", int), ("b", null)])))])
+      [.vec [.record [(hashFieldName "a", .int 1), (hashFieldName "b", .null)], .record [(hashFieldName "a", .int 2), (hashFieldName "b", .null)]]]
+      "a field of type null only one record has (6.3)"
+  , rejectsInferred "(vec { record {}; record { a = 1 } })"
+      "a field only one record has must accept null (6.3)"
+  , rejectsInferred "(vec { record { a = 1 }; record {} })"
+      "a field only one record has must accept null, either side (6.3)"
+  , infers "(vec { variant { a }; variant { b = 1 } })"
+      (typesOf do return [← intern (.vec (← intern (variantOf [("a", null), ("b", int)])))])
+      [.vec [.variant (hashFieldName "a") .null, .variant (hashFieldName "b") (.int 1)]] "variants join their alternatives (6.3)"
+  , rejectsInferred "(vec { variant { a }; variant { a = 1 } })"
+      "an alternative's types must join (6.3)"
+  , infers "(vec { service \"aaaaa-aa\"; service \"aaaaa-aa\" })"
+      (typesOf do return [← intern (.vec (← intern (.service [])))])
+      [.vec [.service [], .service []]] "service {} joins itself (6.3)"
+  , rejectsInferred "(vec { service \"aaaaa-aa\"; principal \"aaaaa-aa\" })"
+      "a service does not join a principal (6.3)"
+  -- Annotations.
+  , infers "((1 : nat), (vec { 1 } : vec nat8))"
+      (typesOf do return [nat, ← intern (.vec nat8)]) [.nat 1, .vec [.nat8 1]]
+      "an annotation infers its type (6.2)"
+  , rejectsInferred "((1 : text))" "an annotation that does not hold (5.1)"
+  , rejectsInferred "((1 : T))" "a type name in an annotation (6)"
+  , rejectsInferred "((1 : record { a : nat; a : nat }))" "an annotation's type that is malformed (6)"
+  , infers "(vec { (1 : nat); (2 : nat) })" (typesOf do return [← intern (.vec nat)])
+      [.vec [.nat 1, .nat 2]] "a written type joins an equivalent one (6.3)"
+  , rejectsInferred "(vec { (1 : nat); 2 })" "int does not fit a written nat (6.3)"
+  , rejectsInferred "(vec { 2; (1 : nat) })" "int does not fit a written nat, either side (6.3)"
+  , infers "(vec { 1; (2 : int) })" (typesOf do return [← intern (.vec int)])
+      [.vec [.int 1, .int 2]] "int fits a written int (6.3)"
+  , rejectsInferred "(vec { (null : null); opt 1 })"
+      "a written null is rigid: it does not join an option (6.1)"
+  , infers "(vec { null; (opt 1 : opt nat) })" (typesOf do return [← intern (.vec (← intern (.opt nat)))])
+      [.vec [.null, .opt (.nat 1)]] "null fits a written option (6.3)"
+  , infers "(vec { vec {}; (vec { 1 } : vec nat) })"
+      (typesOf do return [← intern (.vec (← intern (.vec nat)))])
+      [.vec [.vec [], .vec [.nat 1]]] "vec empty fits a written vec nat (6.3)"
+  , rejectsInferred "(vec { record {}; (record { a = 1 } : record { a : nat; b : opt nat }) })"
+      "a record must give the fields a written record requires (6.3)"
+  , infers "(vec { record { a = opt 1; c = 1 }; (record { a = null } : record { a : opt int }) })"
+      (typesOf do return [← intern (.vec (← intern (recordOf [("a", ← intern (.opt int))])))])
+      [.vec [.record [(hashFieldName "a", .opt (.int 1))], .record [(hashFieldName "a", .null)]]]
+      "a field a written record lacks is ignored (6.3)"
+  , rejectsInferred "(vec { record { a = 1 }; record { b = (null : opt nat) } })"
+      "a field only one record has must accept null, even beside a written option (6.3)"
+  , infers "(vec { record {}; record { a = (null : opt nat) } })"
+      (typesOf do return [← intern (.vec (← intern (recordOf [("a", ← intern (.opt nat))])))])
+      [.vec [.record [(hashFieldName "a", .null)], .record [(hashFieldName "a", .null)]]]
+      "a written option accepts null, so a record without it is filled (6.3)"
+  , infers "(vec { 1; (null : reserved) })" (typesOf do return [← intern (.vec reserved)])
+      [.vec [.null, .null]] "every expression that is not an annotation fits reserved (6.3)"
+  , rejectsInferred "(vec { (1 : nat); (null : reserved) })"
+      "an annotation fits reserved only if it is reserved (6.3)"
+  , infers "(vec { variant { a }; (variant { b = 1 } : variant { a; b : nat }) })"
+      (typesOf do return [← intern (.vec (← intern (variantOf [("a", null), ("b", nat)])))])
+      [.vec [.variant (hashFieldName "a") .null, .variant (hashFieldName "b") (.nat 1)]] "a variant fits a written variant with its alternative (6.3)"
+  , rejectsInferred "(vec { variant { c }; (variant { b = 1 } : variant { a; b : nat }) })"
+      "a variant's alternative must be in a written variant (6.3)"
+  , infers "(vec { service \"aaaaa-aa\"; (service \"aaaaa-aa\" : service { m : () -> () }) })"
+      (typesOf do
+        let f ← intern (.func [] [] [])
+        return [← intern (.vec (← intern (.service [("m", f)])))])
+      [.vec [.service [], .service []]] "service {} fits a written service type (6.3)"
+  -- Completeness: what inference chooses, elaboration accepts.
+  , rejectsInferred "(\"\\ff\")" "text that is not UTF-8 infers text, then is rejected (6.4)"
+  , rejectsInferred "(vec { 1; (1 : text) })" "an annotation that does not hold, inside a vector (6.4)" ]
+
 def textChecks : List Vector :=
   textLexChecks ++ textIntChecks ++ textFloatChecks ++ textRoundingChecks ++ textDecimalRoundingChecks ++ textTextChecks ++ textOptVecChecks ++
-  textRecordChecks ++ textMiscChecks ++ textAnnotationChecks ++ textArgumentChecks
+  textRecordChecks ++ textMiscChecks ++ textAnnotationChecks ++ textArgumentChecks ++
+  textInferenceChecks
 
 end Oracle

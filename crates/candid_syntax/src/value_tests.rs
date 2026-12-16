@@ -458,3 +458,206 @@ fn ignored_annotations_build_nothing() {
     let e = read("((vec { 1; \"x\" } : vec nat))", &[]).unwrap_err();
     assert_eq!(e.rejection(), &Rejection::NotOfType);
 }
+
+/// Text read without types: what the `infer` vectors cannot see.
+mod without_types {
+    extern crate std;
+
+    use super::*;
+    use crate::read_arguments_without_types;
+
+    fn read(text: &str) -> Result<crate::InferredArguments, ReadError> {
+        read_arguments_without_types(text, &Limits::default())
+    }
+
+    #[test]
+    fn types_and_values() {
+        let read = read("(vec { null; opt 1 }, \"a\")").unwrap();
+        assert_eq!(read.types().len(), 2);
+        assert_eq!(read.types()[1], Slot::TEXT);
+        let Slot::Ref(r) = read.types()[0] else {
+            panic!()
+        };
+        let Some(&Composite::Vec(Slot::Ref(o))) = read.table().lookup(r) else {
+            panic!()
+        };
+        assert_eq!(read.table().lookup(o), Some(&Composite::Opt(Slot::INT)));
+        assert_eq!(
+            read.values(),
+            &[
+                Value::Vec(vec![
+                    Value::Null,
+                    Value::Opt(alloc::boxed::Box::new(Value::Int(1.into())))
+                ]),
+                Value::Text("a".into()),
+            ]
+        );
+    }
+
+    /// A join that is undefined is rejected at the element that could not be joined.
+    #[test]
+    fn errors_point_at_the_element() {
+        let at = |text: &'static str| {
+            let span = read(text).unwrap_err().span();
+            (
+                read(text).unwrap_err().rejection().clone(),
+                &text[span.start..span.end],
+            )
+        };
+        assert_eq!(at("(vec { 1; 2; \"a\"; 3 })"), (Rejection::NoJoin, "\"a\""));
+        assert_eq!(
+            at("(vec { record { a = 1 }; record {} })"),
+            (Rejection::NoJoin, "record {}")
+        );
+        assert_eq!(at("(vec { (1 : nat); 2 })"), (Rejection::NoJoin, "2"));
+        // An annotation's type is checked as it is inferred, and an annotation that does
+        // not hold is rejected by elaboration.
+        assert_eq!(at("((1 : T))").0, Rejection::UnboundName("T".into()));
+        assert_eq!(at("((1 : text))").0, Rejection::NotOfType);
+    }
+
+    /// Nesting at the default depth is read without types, on a test thread's stack:
+    /// inference and joins recurse no deeper than the parse.
+    #[test]
+    fn nesting_at_the_default_depth() {
+        let depth = Limits::default().depth - 2;
+        let opts = |n: usize, inner: &str| format!("{}{inner}", "opt ".repeat(n));
+        assert!(
+            read(&format!(
+                "(vec {{ {}; {} }})",
+                opts(depth, "1"),
+                opts(depth - 1, "null")
+            ))
+            .is_ok()
+        );
+        let records = |inner: &str| {
+            format!(
+                "{}{inner}{}",
+                "record { a = ".repeat(depth),
+                " }".repeat(depth)
+            )
+        };
+        assert!(read(&format!("(vec {{ {}; {} }})", records("1"), records("2"))).is_ok());
+        let vecs = format!(
+            "({}1{})",
+            "vec { ".repeat(depth + 1),
+            " }".repeat(depth + 1)
+        );
+        assert!(read(&vecs).is_ok());
+    }
+
+    /// The time to read `text(n)`, for two sizes eight times apart, is near eight times
+    /// apart: under twenty, where quadratic would be sixty-four. Both sizes must be read,
+    /// or rejected, as `expect` says.
+    fn linear(expect: Result<(), Rejection>, text: impl Fn(usize) -> String) {
+        let time = |n: usize| {
+            let text = text(n);
+            let start = std::time::Instant::now();
+            let read = read(&text).map(drop).map_err(|e| e.rejection().clone());
+            assert_eq!(read, expect, "at {n}");
+            start.elapsed()
+        };
+        let small = time(2_000);
+        let large = time(16_000);
+        assert!(large < small * 20, "2,000: {small:?}; 16,000: {large:?}");
+    }
+
+    /// Each element of a vector costs what it is, not what the type joined so far is
+    /// (Section 8): `infer.rs` joins in place, and counts the fields a record requires.
+    ///
+    /// Where elaboration would fill every record with the fields it lacks, which builds
+    /// what [`values_are_bounded`] bounds, the first record has an optional field holding
+    /// text that is not UTF-8. Every element is inferred and joined, and then elaboration
+    /// stops at that text, so that the joins are what is timed.
+    #[test]
+    fn joins_take_linear_time() {
+        let not_utf8 = Err(Rejection::NotUtf8);
+        // Each variant joins one more alternative into the type.
+        linear(Ok(()), |n| {
+            let elements: Vec<String> = (0..n).map(|i| format!("variant {{ a{i} }}")).collect();
+            format!("(vec {{ {} }})", elements.join("; "))
+        });
+        // A record with n optional fields, then n records without them.
+        linear(not_utf8.clone(), |n| {
+            let fields: Vec<String> = (0..n).map(|i| format!("a{i} = opt 1")).collect();
+            format!(
+                "(vec {{ record {{ z = opt \"\\ff\"; {} }}; {} }})",
+                fields.join("; "),
+                vec!["record {}"; n].join("; ")
+            )
+        });
+        // The same, against a written record type: its required fields are counted once.
+        // The annotation is checked before anything is elaborated, and its text stops it.
+        linear(not_utf8.clone(), |n| {
+            let fields: Vec<String> = (0..n).map(|i| format!("a{i} : opt nat")).collect();
+            format!(
+                "(vec {{ (record {{ z = opt \"\\ff\" }} : record {{ z : opt text; {} }}); {} }})",
+                fields.join("; "),
+                vec!["record {}"; n].join("; ")
+            )
+        });
+        // n records each with a new optional field: the type grows by one each time.
+        linear(not_utf8, |n| {
+            let elements: Vec<String> = (0..n)
+                .map(|i| format!("record {{ a{i} = null }}"))
+                .collect();
+            format!(
+                "(vec {{ record {{ z = opt \"\\ff\" }}; {} }})",
+                elements.join("; ")
+            )
+        });
+    }
+
+    /// Filling records builds values the text does not have, and [`Limits::values`] bounds
+    /// them, with types or without: counted before they are built.
+    #[test]
+    fn values_are_bounded() {
+        let n = 3_000;
+        let fields: Vec<String> = (0..n).map(|i| format!("a{i} = opt 1")).collect();
+        let text = format!(
+            "(vec {{ record {{ {} }}; {} }})",
+            fields.join("; "),
+            vec!["record {}"; n].join("; ")
+        );
+        let start = std::time::Instant::now();
+        let e = read(&text).unwrap_err();
+        assert_eq!(e.rejection(), &Rejection::TooManyValues);
+        assert!(e.rejection().is_resource_limit());
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+        // Within the limit, read; one value fewer, rejected. `(record { a = opt 1 })` is
+        // three values: the record, the option, and the 1.
+        let limits = |n| Limits::default().with_values(n);
+        let read_within = |text: &str, n| read_arguments_without_types(text, &limits(n));
+        assert!(read_within("(record { a = opt 1 })", 3).is_ok());
+        assert_eq!(
+            read_within("(record { a = opt 1 })", 2)
+                .unwrap_err()
+                .rejection(),
+            &Rejection::TooManyValues
+        );
+        // `(vec { record { a = opt 1 }; record {} })`: the vector, two records, the
+        // option and the 1, and the `null` that fills the second record: six.
+        let filled = "(vec { record { a = opt 1 }; record {} })";
+        assert!(read_within(filled, 6).is_ok());
+        assert_eq!(
+            read_within(filled, 5).unwrap_err().rejection(),
+            &Rejection::TooManyValues
+        );
+        assert_eq!(
+            &filled[read_within(filled, 5).unwrap_err().span().start..][..9],
+            "record {}"
+        );
+        // At the receiver's types: a missing argument filled with `null` counts too.
+        let t = table(vec![Composite::Opt(Slot::NAT)]);
+        let at = |n| read_arguments("(1)", &t, &[Slot::NAT, OPT_NAT], &limits(n));
+        assert!(at(2).is_ok());
+        assert_eq!(at(1).unwrap_err().rejection(), &Rejection::TooManyValues);
+        // An annotation that elaboration ignores builds nothing, and counts nothing.
+        let ignored = "(1, (vec { 1; 2; 3 } : vec nat))";
+        assert!(read_arguments(ignored, &t, &[Slot::NAT], &limits(1)).is_ok());
+        // An annotation elaboration reaches counts what is built inside it.
+        let reached = "((opt 1 : opt nat))";
+        assert!(read_arguments(reached, &t, &[OPT_NAT], &limits(2)).is_ok());
+        assert!(read_arguments(reached, &t, &[OPT_NAT], &limits(1)).is_err());
+    }
+}

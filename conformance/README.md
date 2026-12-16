@@ -106,6 +106,8 @@ the source: [tools/test-did/](tools/test-did/) translates them into Lean with
 {"id":"...","kind":"decode","bytes":"4449444c...","types":<types>,"expect":"costly"},
 {"id":"...","kind":"parse","text":"(opt 5)","types":<types>,"expect":{"values":[<value>, ...]}},
 {"id":"...","kind":"parse","text":"(5)","types":<types>,"expect":"reject"},
+{"id":"...","kind":"infer","text":"(vec { null; opt 1 })","expect":{"types":<types>,"values":[<value>, ...]}},
+{"id":"...","kind":"infer","text":"(vec { 1; \"a\" })","expect":"reject"},
 {"id":"...","kind":"did","text":"type A = nat; service : {}","expect":{"interface":<interface>}},
 {"id":"...","kind":"did","text":"type A = A;","expect":"reject"},
 {"id":"...","kind":"did","text":"import \"a.did\";","files":[["a.did","type A = nat;"]],"expect":{"interface":<interface>}}
@@ -147,6 +149,12 @@ the format, so it changes in place.
   ([lean/Spec/TextValues.md](../lean/Spec/TextValues.md)), is the `values`, one per
   type, or is rejected. `types` is as for `decode`, with no environment of type
   definitions, so a type name in an annotation in the text is rejected.
+- **`infer`**: `text`, read without types
+  ([lean/Spec/TextValues.md](../lean/Spec/TextValues.md), Section 6), infers the
+  `types`, one per argument, and is the `values` at them, or is rejected. `types` is as
+  for `parse`. An implementation agrees if it infers types each *equivalent* to the
+  vector's, whatever table holds them, as for `did`, and reads the same values. Only an
+  implementation that reads text without types runs these.
 - **`did`**: `text`, read as a description ([lean/Spec/Did.md](../lean/Spec/Did.md)),
   means the `interface`, or is rejected. An `<interface>` is
   `{"table": [<entry>, ...], "types": [["<name>", <slot>], ...], "service": <service>}`:

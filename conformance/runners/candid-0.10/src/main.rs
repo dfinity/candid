@@ -183,6 +183,77 @@ const KNOWN: &[(&str, &str)] = &[
     (
         "text: an argument beyond the types is ignored (5.9)",
         "`IDLArgs::annotate_types` slices `types[args.len()..]`, which panics when there are more arguments than types",
+    ),    (
+        "infer: null joins an option (6.3)",
+        "0.10 types a vector by its first element (`IDLValue::value_ty`), and the others must have that type",
+    ),
+    (
+        "infer: options join inside options (6.3)",
+        "0.10 types a vector by its first element (`IDLValue::value_ty`), and the others must have that type",
+    ),
+    (
+        "infer: empty joins anything (6.3)",
+        "0.10 types a vector by its first element (`IDLValue::value_ty`), and the others must have that type",
+    ),
+    (
+        "infer: an empty vector joins a blob (6.3)",
+        "0.10 types a vector by its first element (`IDLValue::value_ty`), and the others must have that type",
+    ),
+    (
+        "infer: a record without an optional field is filled with null (6.3)",
+        "0.10 types a vector by its first element (`IDLValue::value_ty`), and the others must have that type",
+    ),
+    (
+        "infer: variants join their alternatives (6.3)",
+        "0.10 types a vector by its first element (`IDLValue::value_ty`), and the others must have that type",
+    ),
+    (
+        "infer: null fits a written option (6.3)",
+        "0.10 types a vector by its first element (`IDLValue::value_ty`), and the others must have that type",
+    ),
+    (
+        "infer: vec empty fits a written vec nat (6.3)",
+        "0.10 types a vector by its first element (`IDLValue::value_ty`), and the others must have that type",
+    ),
+    (
+        "infer: a field a written record lacks is ignored (6.3)",
+        "0.10 types a vector by its first element (`IDLValue::value_ty`), and the others must have that type",
+    ),
+    (
+        "infer: a written option accepts null, so a record without it is filled (6.3)",
+        "0.10 types a vector by its first element (`IDLValue::value_ty`), and the others must have that type",
+    ),
+    (
+        "infer: every expression that is not an annotation fits reserved (6.3)",
+        "0.10 types a vector by its first element (`IDLValue::value_ty`), and the others must have that type",
+    ),
+    (
+        "infer: a variant fits a written variant with its alternative (6.3)",
+        "0.10 types a vector by its first element (`IDLValue::value_ty`), and the others must have that type",
+    ),
+    (
+        "infer: service {} fits a written service type (6.3)",
+        "0.10 types a vector by its first element (`IDLValue::value_ty`), and the others must have that type",
+    ),
+    (
+        "infer: a field only one record has must accept null (6.3)",
+        "0.10 types a vector by its first element, and encoding a record at a record type drops the fields the type lacks",
+    ),
+    (
+        "infer: a record must give the fields a written record requires (6.3)",
+        "0.10 types a vector by its first element, and encoding a record at a record type drops the fields the type lacks",
+    ),
+    (
+        "infer: int does not fit a written nat (6.3)",
+        "0.10 types a vector by its first element, and a number without an annotation takes whatever integer type it is encoded at",
+    ),
+    (
+        "infer: nat8 does not join int (6.3)",
+        "0.10 types a vector by its first element, and a number without an annotation takes whatever integer type it is encoded at",
+    ),
+    (
+        "infer: int does not fit a written nat, either side (6.3)",
+        "0.10 types a vector by its first element, and re-annotates an annotated value at it, which turns a `nat` into an `int`",
     ),
 ];
 
@@ -326,6 +397,7 @@ fn run(v: &Value) -> Result<Outcome> {
         "decode" if v["expect"] == "costly" => costly(v),
         "decode" => decode(v),
         "parse" => parse(v),
+        "infer" => infer(v),
         "did" => did(v),
         k => Err(format!("unknown vector kind {k:?}")),
     }
@@ -418,6 +490,62 @@ fn parse(v: &Value) -> Result<Outcome> {
         Ok(got) => compare_values(got, &v["expect"], &env, &types),
         Err(_) => Ok(Outcome::Disagree("panicked".to_string())),
     }
+}
+
+/// Read the text without types, as `didc encode` does without a description: parse an
+/// argument sequence, take the types its values have (`IDLArgs::get_types`, 0.10's
+/// inference), and encode the values at them, which rejects values that do not have
+/// those types. The types must each be equivalent to the vector's; the values, decoded
+/// back from the bytes, are compared as for `decode`. A panic is a disagreement.
+fn infer(v: &Value) -> Result<Outcome> {
+    let text = string(&v["text"])?;
+    let expect = &v["expect"];
+    let mut env = TypeEnv::new();
+    let want_types = match expect {
+        Value::String(s) if s == "reject" => None,
+        e => Some(load_seq(&e["types"], &mut env, "B")?),
+    };
+    let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let args = candid_parser::parse_idl_args(text).map_err(|e| e.to_string())?;
+        let types = args.get_types();
+        let empty = TypeEnv::new();
+        let bytes = args
+            .to_bytes_with_types(&empty, &types)
+            .map_err(|e| e.to_string())?;
+        let values =
+            IDLArgs::from_bytes_with_types(&bytes, &empty, &types).map_err(|e| e.to_string())?;
+        Ok::<_, String>((types, values.args))
+    }));
+    let got = match read {
+        Ok(got) => got,
+        Err(_) => return Ok(Outcome::Disagree("panicked".to_string())),
+    };
+    let Some(want_types) = want_types else {
+        return Ok(match got {
+            Err(_) => Outcome::Agree,
+            Ok((types, _)) => Outcome::Disagree(format!("inferred {types:?}, want reject")),
+        });
+    };
+    let (types, values) = match got {
+        Ok(got) => got,
+        Err(e) => {
+            return Ok(Outcome::Disagree(format!(
+                "rejected ({e}), want types and values"
+            )))
+        }
+    };
+    let same_types = types.len() == want_types.len()
+        && types
+            .iter()
+            .zip(&want_types)
+            .all(|(g, w)| equal(&mut Gamma::new(), &env, g, w).is_ok());
+    if !same_types {
+        return Ok(Outcome::Disagree(format!(
+            "inferred {types:?}, want {want_types:?}"
+        )));
+    }
+    let want_values = serde_json::json!({"values": expect["values"]});
+    compare_values(Ok(values), &want_values, &env, &want_types)
 }
 
 /// Read the text as a `.did` file, as `candid_parser::check_file` does: the text is

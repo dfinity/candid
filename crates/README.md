@@ -503,10 +503,10 @@ not yet proved.
       Checked by the `did` vectors with `files`.
    3. Values as text: parsing, and elaboration at the receiver's types into a
       `candid_value::Value`. Checked by every `parse` vector. Then inference: the types
-      of text read without any, which `didc` needs and the spec leaves out
-      (`lean/Spec/TextValues.md`, Section 1.1). It gives types, and the text is then
-      elaborated at them as at any others, so there is one way to read a value.
-      As built so far: parsing and elaboration, without inference. `read_arguments`
+      of text read without any, which `didc` needs (`lean/Spec/TextValues.md`,
+      Section 6). It gives types, and the text is then elaborated at them as at any
+      others, so there is one way to read a value. Checked by every `infer` vector.
+      As built: `read_arguments`
       reads text at a `TypeTable` and the argument types' slots, behind the `value`
       feature: `candid_value` is not `no_std`, and the crate stays so without it.
       Expressions are parsed by the parser types are, sharing its labels, field
@@ -535,7 +535,22 @@ not yet proved.
       boxed. Checked by every `parse` vector, read and compared with its values. One
       vector was added, which no earlier one told apart from checking only the
       annotations elaboration reaches: an annotation inside an annotation's ignored
-      field.
+      field. An annotation elaboration ignores is checked without building its value,
+      and a record expression against the fields its type requires, found once for each
+      type, so that checking costs what the text is. `Limits::values` bounds the values
+      reading builds, the `null`s that fill missing fields among them, at 2^22, as
+      `candid_binary`'s `Limits::received` does: a few bytes of text can stand for a
+      whole record type, many times over.
+      Inference, `read_arguments_without_types`, was specified first: the spec had left
+      it out, and `lean/Spec/TextValues.md` Section 6, `lean/Candid/Text/Infer.lean` and
+      the `infer` vectors define it now. A vector's element type is the join of its
+      elements', where 0.10 took the first element's; an annotation's type is marked as
+      written, and joins only with a type that fits it, which is what makes inference
+      choose no type its own text is rejected at. The types inferred are flattened into
+      one table and the text elaborated at them by `read_arguments`'s own elaboration.
+      Joins are in place, and a record type counts the fields it requires, so each
+      element costs what it is, not what the type joined so far is; a written record
+      type counts them once for each record type in its table.
    4. Printing values as text, and types and interfaces as descriptions. Checked by
       reading back: every value of a `parse`, `decode` or `coerce` vector, printed, reads
       back as itself at its type, but a NaN, which no literal denotes

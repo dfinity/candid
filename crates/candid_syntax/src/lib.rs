@@ -25,6 +25,13 @@
 //! text ──parse──▶ expressions ──elaborate at the types──▶ values
 //! ```
 //!
+//! and `read_arguments_without_types` reads text no types are given for, inferring them
+//! from the expressions first, then elaborating at them as at any others:
+//!
+//! ```text
+//! text ──parse──▶ expressions ──infer──▶ types ──elaborate at them──▶ values
+//! ```
+//!
 //! Nothing here recurses without a bound: the lexer is a loop, the parser's recursion is
 //! bounded by [`Limits::depth`], and every later step recurses only as deep as the parse.
 //!
@@ -46,6 +53,8 @@ mod error;
 #[cfg(feature = "value")]
 mod expression;
 mod import;
+#[cfg(feature = "value")]
+mod infer;
 mod interface;
 mod lex;
 #[cfg(feature = "value")]
@@ -93,6 +102,18 @@ pub struct Limits {
     /// conversion past the first few digits, and a float is read by Rust's own parser, in
     /// time linear in its digits, so neither has a limit.
     pub digits: usize,
+    /// The most values text may be read as: each argument, field, element, alternative
+    /// and `opt`'s content, the `null`s that fill missing fields and arguments among them.
+    /// An annotation that elaboration ignores is checked without building its value, and
+    /// counts nothing.
+    ///
+    /// A field the text leaves out is filled with `null`, so a few bytes can stand for a
+    /// whole record type, many times over: 10,000 empty records, read as records of
+    /// 10,000 optional fields, are 100 KB of text and 10⁸ values. Read without types, the
+    /// record type comes from the text too. This is what bounds what reading builds, as
+    /// `candid_binary`'s `Limits::received` bounds what decoding does, with the same
+    /// default of 2^22.
+    pub values: u64,
 }
 
 impl Default for Limits {
@@ -101,6 +122,7 @@ impl Default for Limits {
             depth: 256,
             descriptions: 256,
             digits: 10_000,
+            values: 1 << 22,
         }
     }
 }
@@ -114,6 +136,11 @@ impl Limits {
     /// These limits, with `digits` instead.
     pub const fn with_digits(self, digits: usize) -> Self {
         Limits { digits, ..self }
+    }
+
+    /// These limits, with `values` instead.
+    pub const fn with_values(self, values: u64) -> Self {
+        Limits { values, ..self }
     }
 
     /// These limits, with `descriptions` instead.
@@ -171,7 +198,57 @@ pub fn read_arguments(
 ) -> Result<alloc::vec::Vec<candid_value::Value>, ReadError> {
     let tokens = lex::lex(text, 0)?;
     let (arguments, span) = parser::Parser::new(tokens, text.len(), *limits).arguments()?;
-    elaborate::elaborate_arguments(table, &arguments, types, span, limits.digits)
+    elaborate::elaborate_arguments(table, &arguments, types, span, limits)
+}
+
+/// Read text as an argument sequence without types (`lean/Spec/TextValues.md`, Section 6):
+/// the types inferred from it, and its values at them, or why it is rejected.
+///
+/// A number is an `int` and a float a `float64`; an annotation gives its type; a vector's
+/// element type is the join of its elements' types, so that `vec { null; opt 1 }` is a
+/// `vec opt int`. Text whose types do not join, such as `vec { 1; "a" }`, is rejected.
+/// The text is then read at the types as [`read_arguments`] reads it.
+#[cfg(feature = "value")]
+pub fn read_arguments_without_types(
+    text: &str,
+    limits: &Limits,
+) -> Result<InferredArguments, ReadError> {
+    let tokens = lex::lex(text, 0)?;
+    let (arguments, span) = parser::Parser::new(tokens, text.len(), *limits).arguments()?;
+    let (table, types, values) = infer::read(&arguments, span, limits)?;
+    Ok(InferredArguments {
+        table,
+        types,
+        values,
+    })
+}
+
+/// Text read without types ([`read_arguments_without_types`]): the types inferred, each a
+/// slot of one table, and a value of each.
+#[cfg(feature = "value")]
+#[derive(Clone, PartialEq, Debug)]
+pub struct InferredArguments {
+    table: candid_types::TypeTable,
+    types: alloc::vec::Vec<candid_types::Slot>,
+    values: alloc::vec::Vec<candid_value::Value>,
+}
+
+#[cfg(feature = "value")]
+impl InferredArguments {
+    /// The table the types are in.
+    pub fn table(&self) -> &candid_types::TypeTable {
+        &self.table
+    }
+
+    /// The type of each argument.
+    pub fn types(&self) -> &[candid_types::Slot] {
+        &self.types
+    }
+
+    /// The value of each argument, of its type.
+    pub fn values(&self) -> &[candid_value::Value] {
+        &self.values
+    }
 }
 
 #[cfg(test)]
