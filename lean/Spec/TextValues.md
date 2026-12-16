@@ -186,8 +186,6 @@ are identifiers, not keywords.
 number     = [sign] (decimal / "0x" hex)
            / [sign] decimal "." [decimal]
            / [sign] decimal ["." [decimal]] ("e" / "E") [sign] decimal
-           / [sign] "0x" hex "." [hex]
-           / [sign] "0x" hex ["." [hex]] ("p" / "P") [sign] decimal
 
 sign       = "+" / "-"
 decimal    = DIGIT *(["_"] DIGIT)
@@ -210,12 +208,14 @@ or in base 16 after `0x`, negated if the sign is `-`. It has no bound.
 The **value of a float literal** is a sign and a non-negative rational number:
 
 - The sign is negative if the literal begins with `-`, and positive otherwise.
-- After `0x`, the digits before and after the point denote a hexadecimal fraction, and
-  `p` gives a power of 2 by which it is multiplied. Otherwise the fraction is decimal,
-  and `e` gives a power of 10.
+- The digits before and after the point denote a decimal fraction, and `e` gives a
+  power of 10 by which it is multiplied.
 
-The exponent is always written in decimal. The sign is kept separately so that `-0.0`
-and `0.0` remain distinct.
+The sign is kept separately so that `-0.0` and `0.0` remain distinct.
+
+A float literal is always decimal. There is no hexadecimal float literal: `0x1p4` is the
+integer literal `0x1` followed by the identifier `p4`, and is rejected by the grammar of
+[Section 4](#4-expressions).
 
 ### 3.5. Text Literals
 
@@ -629,6 +629,12 @@ from 0.10 is a proposed change to 0.10, or a decision this draft still has to ma
   undefined there.
 - A signed hexadecimal integer such as `-0x10` is accepted, agreeing with 0.10.
   [CANDID]'s grammar has hexadecimal only for naturals.
+- There is no hexadecimal float literal, such as `0x1.8p1`
+  ([Section 3.4](#34-numbers)), agreeing with 0.10. [CANDID]'s grammar has them, as
+  Motoko's own syntax does, but no implementation of Candid's value text is known to
+  read them: 0.10 rejects them, and Motoko does not read value text at all. A decimal
+  literal denotes every value of a float type but a NaN, so they add nothing that can be
+  written.
 
 ### B.2. Different from candid 0.10
 
@@ -647,7 +653,6 @@ from 0.10 is a proposed change to 0.10, or a decision this draft still has to ma
 | `1_`, `1__0`, `"\u{41_}"` | accepted | rejected |
 | `1_000.5` | rejected | accepted |
 | `.5` | accepted | rejected |
-| `0x1p4` | rejected | accepted: 16 |
 | A raw tab, line break, other C0 control character or U+007F in a text literal | accepted | rejected |
 | `record { query = 1 }` | rejected: `query` is a keyword | accepted: a field named `query` |
 

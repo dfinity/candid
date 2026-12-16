@@ -81,39 +81,20 @@ def textFloatChecks : List Vector :=
       "an underscore in a float literal (3.4)"
   , rejects "(.5)" (primitives [float64]) "a float literal begins with a digit (3.4)"
   , accepts "(5.)" (primitives [float64]) [.float64 0x4014000000000000] "a point with no fraction (3.4)"
-  , accepts "(0x1p4, 0x1.8p1)" (primitives [float64, float32])
-      [.float64 0x4030000000000000, .float32 0x40400000] "hexadecimal float literals (3.4)" ]
+  , rejects "(0x1p4)" (primitives [float64]) "no hexadecimal float literal, with an exponent (3.4)"
+  , rejects "(0x1.8)" (primitives [float64]) "no hexadecimal float literal, with a point (3.4)"
+  , rejects "(0x1.8p1)" (primitives [float32]) "no hexadecimal float literal, with both (3.4)"
+  , rejects "(1p4)" (primitives [float64]) "p is not an exponent of a decimal literal (3.4)" ]
 
 /-- Rounding at the edges of each format (5.3). Each bit pattern is worked out by hand:
 float32 has a 24-bit significand and its least subnormal is 2^-149; float64 has 53 bits
-and 2^-1074. -/
+and 2^-1074. The boundaries themselves, as exact decimals, are in
+`textDecimalRoundingChecks`. -/
 def textRoundingChecks : List Vector :=
-  [ accepts "(0x1p-149, -0x1p-149)" (primitives [float32, float32])
-      [.float32 0x00000001, .float32 0x80000001] "the least float32 subnormal (5.3)"
-  , accepts "(0x1p-150, 0x1.8p-149)" (primitives [float32, float32])
-      [.float32 0x00000000, .float32 0x00000002]
-      "a tie below the least float32 subnormal goes to zero, a tie above it goes up (5.3)"
-  , accepts "(0x7fffffp-149, 0xffffffp-150)" (primitives [float32, float32])
-      [.float32 0x007fffff, .float32 0x00800000]
-      "the greatest float32 subnormal, and a tie above it carries to the least normal (5.3)"
-  , accepts "(0x1.ffffffp0, 0x1.ffffffp127)" (primitives [float32, float32])
-      [.float32 0x40000000, .float32 0x7f800000]
-      "a float32 tie that carries into the exponent, and past the greatest finite (5.3)"
-  , accepts "(16777217.0, 16777219.0)" (primitives [float32, float32])
+  [ accepts "(16777217.0, 16777219.0)" (primitives [float32, float32])
       [.float32 0x4b800000, .float32 0x4b800002] "decimal float32 ties go to even (5.3)"
   , accepts "(1e-45)" (primitives [float32]) [.float32 0x00000001]
       "a decimal literal rounds to a nonzero float32 subnormal (5.3)"
-  , accepts "(0x1p-1074, -0x1p-1074)" (primitives [float64, float64])
-      [.float64 0x0000000000000001, .float64 0x8000000000000001] "the least float64 subnormal (5.3)"
-  , accepts "(0x1p-1075, 0x1.8p-1074)" (primitives [float64, float64])
-      [.float64 0x0000000000000000, .float64 0x0000000000000002]
-      "a tie below the least float64 subnormal goes to zero, a tie above it goes up (5.3)"
-  , accepts "(0xfffffffffffffp-1074, 0x1fffffffffffffp-1075)" (primitives [float64, float64])
-      [.float64 0x000fffffffffffff, .float64 0x0010000000000000]
-      "the greatest float64 subnormal, and a tie above it carries to the least normal (5.3)"
-  , accepts "(0x1.fffffffffffff8p0, 0x1.fffffffffffff8p1023)" (primitives [float64, float64])
-      [.float64 0x4000000000000000, .float64 0x7ff0000000000000]
-      "a float64 tie that carries into the exponent, and past the greatest finite (5.3)"
   , accepts "(9007199254740993.0, 9007199254740995.0)" (primitives [float64, float64])
       [.float64 0x4340000000000000, .float64 0x4340000000000002] "decimal float64 ties go to even (5.3)"
   , accepts "(5e-324)" (primitives [float64]) [.float64 0x0000000000000001]
@@ -125,7 +106,7 @@ def exactDecimal (n : Nat) (e : Int) (neg := false) : String :=
   let sign := if neg then "-" else ""
   if 0 ≤ e then s!"{sign}{n * 2 ^ e.toNat}.0" else s!"{sign}{n * 5 ^ (-e).toNat}.0e{e}"
 
-/-- The same boundaries in decimal, at their exact values. -/
+/-- The boundaries of each format, in decimal, at their exact values. -/
 def textDecimalRoundingChecks : List Vector :=
   let pair (a b : String) := s!"({a}, {b})"
   [ accepts (pair (exactDecimal 1 (-149)) (exactDecimal 1 (-149) (neg := true))) (primitives [float32, float32])
@@ -249,7 +230,9 @@ def textAnnotationChecks : List Vector :=
       [.func [] "m"] "a parameter and a result may share a name (5.1)"
   , rejects "((1 : t))" (primitives [nat]) "a type name with no definition (5.1)"
   , rejects "(record { a = 1; b = (1 : text) })" recordAT
-      "an ignored field must be well-annotated (5.1)" ]
+      "an ignored field must be well-annotated (5.1)"
+  , rejects "((record { a = 1; b = (1 : text) } : record { a : nat }))" recordAT
+      "an annotation inside an annotation's ignored field must hold (5.1)" ]
 
 def textArgumentChecks : List Vector :=
   [ accepts "(1, 2)" (primitives [nat]) [.nat 1] "an argument beyond the types is ignored (5.9)"
@@ -258,6 +241,8 @@ def textArgumentChecks : List Vector :=
       "missing arguments of type opt and null (5.9)"
   , rejects "()" (primitives [nat]) "a missing argument of type nat (5.9)"
   , rejects "(1, (2 : text))" (primitives [nat]) "an ignored argument must be well-annotated (5.9)"
+  , rejects "(1, (vec { 1; \"x\" } : vec nat))" (primitives [nat])
+      "every element under an ignored annotation is checked, not only the first (5.1)"
   , rejects "(1) 2" (primitives [nat]) "input after the arguments" ]
 
 def textChecks : List Vector :=

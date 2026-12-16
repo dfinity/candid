@@ -63,11 +63,12 @@ jobs:
         run: |
           rustup target add thumbv7em-none-eabi
           cargo build --locked --manifest-path "$MANIFEST" -p candid_types -p candid_binary -p candid_syntax --target thumbv7em-none-eabi
-      # Without features, then `candid_syntax`'s `Directory`, which reads the file system.
+      # Without features, then `candid_syntax`'s `Directory`, which reads the file system, and
+      # values as text.
       - name: test
         run: |
           cargo test --locked --manifest-path "$MANIFEST"
-          cargo test --locked --manifest-path "$MANIFEST" -p candid_syntax --features std
+          cargo test --locked --manifest-path "$MANIFEST" -p candid_syntax --features std,value
       # `crates/bench` is a canister, in a workspace of its own, which canbench runs by
       # hand. Linting it here keeps it building as the crates change.
       - name: bench
