@@ -510,6 +510,17 @@ mod without_types {
             (Rejection::NoJoin, "record {}")
         );
         assert_eq!(at("(vec { (1 : nat); 2 })"), (Rejection::NoJoin, "2"));
+        // A blob elaborates at `vec nat8` alone, so it does not join `vec reserved`,
+        // though a byte would fit `reserved`: inference rejects it, rather than choosing
+        // a type that elaboration then rejects it at.
+        assert_eq!(
+            at("(vec { blob \"a\"; (vec {} : vec reserved) })"),
+            (Rejection::NoJoin, "(vec {} : vec reserved)")
+        );
+        assert_eq!(
+            at("(vec { vec { (1 : reserved) }; blob \"a\" })"),
+            (Rejection::NoJoin, "blob \"a\"")
+        );
         // An annotation's type is checked as it is inferred, and an annotation that does
         // not hold is rejected by elaboration.
         assert_eq!(at("((1 : T))").0, Rejection::UnboundName("T".into()));

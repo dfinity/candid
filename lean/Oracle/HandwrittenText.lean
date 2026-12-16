@@ -283,7 +283,22 @@ def textInferenceChecks : List Vector :=
       [.vec [.vec [], .vec [.int 1]]] "empty joins anything (6.3)"
   , infers "(vec { vec {}; blob \"a\" })" (typesOf do return [← intern (.vec (← intern (.vec nat8)))])
       [.vec [.vec [], .vec [.nat8 97]]] "an empty vector joins a blob (6.3)"
-  , rejectsInferred "(vec { blob \"a\"; vec { 1 } })" "nat8 does not join int (6.3)"
+  , rejectsInferred "(vec { blob \"a\"; vec { 1 } })" "a blob does not join a vector of int (6.3)"
+  , infers "(vec { blob \"a\"; vec { (1 : nat8) } })"
+      (typesOf do return [← intern (.vec (← intern (.vec nat8)))])
+      [.vec [.vec [.nat8 97], .vec [.nat8 1]]] "a vector of written nat8 joins a blob (6.3)"
+  , infers "(vec { blob \"a\"; blob \"b\" })"
+      (typesOf do return [← intern (.vec (← intern (.vec nat8)))])
+      [.vec [.vec [.nat8 97], .vec [.nat8 98]]] "a blob joins a blob (6.3)"
+  , rejectsInferred "(vec { blob \"a\"; (vec {} : vec reserved) })"
+      "a blob does not fit vec reserved, which it does not elaborate at (6.3)"
+  , rejectsInferred "(vec { vec { (1 : reserved) }; blob \"a\" })"
+      "a blob does not join a vector of written reserved (6.3)"
+  , infers "(vec { blob \"a\"; (vec {} : vec nat8) })"
+      (typesOf do return [← intern (.vec (← intern (.vec nat8)))])
+      [.vec [.vec [.nat8 97], .vec []]] "a blob fits a written vec nat8 (6.3)"
+  , infers "(vec { blob \"a\"; (null : reserved) })" (typesOf do return [← intern (.vec reserved)])
+      [.vec [.null, .null]] "a blob fits reserved (6.3)"
   , rejectsInferred "(vec { 1; \"a\" })" "int does not join text (6.3)"
   , rejectsInferred "(vec { 1; 1.5 })" "int does not join float64 (6.3)"
   , infers "(vec { record {}; record { a = opt 1 } })"
@@ -342,6 +357,13 @@ def textInferenceChecks : List Vector :=
       "a written option accepts null, so a record without it is filled (6.3)"
   , infers "(vec { 1; (null : reserved) })" (typesOf do return [← intern (.vec reserved)])
       [.vec [.null, .null]] "every expression that is not an annotation fits reserved (6.3)"
+  , infers "(vec { record { a = 1 }; record { a = (null : reserved) }; record {} })"
+      (typesOf do return [← intern (.vec (← intern (recordOf [("a", reserved)])))])
+      [.vec [.record [(hashFieldName "a", .null)], .record [(hashFieldName "a", .null)],
+        .record [(hashFieldName "a", .null)]]]
+      "a field joined into a written reserved accepts null from then on (6.3)"
+  , rejectsInferred "(vec { record { a = null }; record { a = 1 } ; record {} })"
+      "a field's types must join, whatever a later record lacks (6.3)"
   , rejectsInferred "(vec { (1 : nat); (null : reserved) })"
       "an annotation fits reserved only if it is reserved (6.3)"
   , infers "(vec { variant { a }; (variant { b = 1 } : variant { a; b : nat }) })"

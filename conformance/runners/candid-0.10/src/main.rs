@@ -232,6 +232,18 @@ const KNOWN: &[(&str, &str)] = &[
         "0.10 types a vector by its first element (`IDLValue::value_ty`), and the others must have that type",
     ),
     (
+        "infer: a field joined into a written reserved accepts null from then on (6.3)",
+        "0.10 types a vector by its first element (`IDLValue::value_ty`), and the others must have that type",
+    ),
+    (
+        "infer: a blob fits reserved (6.3)",
+        "0.10 types a vector by its first element (`IDLValue::value_ty`), and the others must have that type",
+    ),
+    (
+        "infer: a blob does not fit vec reserved, which it does not elaborate at (6.3)",
+        "0.10 types a vector by its first element, and re-annotates an annotated value at it, which turns a `vec reserved` into a blob",
+    ),
+    (
         "infer: service {} fits a written service type (6.3)",
         "0.10 types a vector by its first element (`IDLValue::value_ty`), and the others must have that type",
     ),
@@ -248,7 +260,7 @@ const KNOWN: &[(&str, &str)] = &[
         "0.10 types a vector by its first element, and a number without an annotation takes whatever integer type it is encoded at",
     ),
     (
-        "infer: nat8 does not join int (6.3)",
+        "infer: a blob does not join a vector of int (6.3)",
         "0.10 types a vector by its first element, and a number without an annotation takes whatever integer type it is encoded at",
     ),
     (

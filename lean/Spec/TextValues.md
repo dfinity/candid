@@ -530,6 +530,11 @@ and only an equivalent type would accept it, so a written type joins only with a
 that fits it, and stays written ([Section 6.3](#63-joining-types)). Once inference is
 done, the marks are erased: `written(s)` is the type *s*.
 
+A blob is marked too, as `blob`, which is erased to `vec nat8`. A blob elaborates at
+`vec nat8` and at `reserved` alone ([Section 5.5](#55-options-and-vectors)), where a
+vector of numbers would elaborate at any vector of a type that fits them, so the two
+join by different rules.
+
 ### 6.2. Rules
 
 An expression *e* infers an inferred type *t*, written `e ⇒ t`:
@@ -543,7 +548,7 @@ null                         ⇒ null
 opt e                        ⇒ opt t                      if e ⇒ t
 vec(e₁, …, eₙ)               ⇒ vec u                      if eᵢ ⇒ tᵢ for each i,
                                                           and u = (…((empty ⊔ t₁) ⊔ t₂) … ⊔ tₙ)
-blob(β)                      ⇒ vec nat8
+blob(β)                      ⇒ blob
 record{i₁ = e₁; …; iₙ = eₙ}  ⇒ record{i₁ : t₁; …; iₙ : tₙ}  if eₖ ⇒ tₖ for each k
 variant{i = e}               ⇒ variant{i : t}             if e ⇒ t
 principal(p)                 ⇒ principal
@@ -581,10 +586,12 @@ null ⊔ opt t              = opt t
 opt t ⊔ null              = opt t
 opt t ⊔ opt t'            = opt (t ⊔ t')
 vec t ⊔ vec t'            = vec (t ⊔ t')
+vec t ⊔ blob              = blob             if t fits nat8
+blob ⊔ vec t              = blob             if t fits nat8
 record{F} ⊔ record{G}     = record{H}
 variant{F} ⊔ variant{G}   = variant{F ∪ G, joining the alternatives they share}
 t ⊔ t                     = t                if t is a primitive type, service {},
-                                             or func () → ()
+                                             func () → (), or blob
 ```
 
 In the record rule, *H* has a field for each id of *F* or *G*. An id with type *t* in
@@ -612,6 +619,7 @@ variant{F} fits variant{G}           if each alternative of F is in G, and fits 
 p          fits p                    if p is a primitive type
 service {} fits s                    if s is a service type
 func () → () fits s                  if s is a function type
+blob       fits vec nat8
 ```
 
 A field of *F* that *G* lacks is ignored, as elaboration ignores it. A field of *G*
@@ -623,7 +631,9 @@ infers `vec record { a : opt int }`. `vec { 1; "a" }` is rejected, and so is
 `vec { (1 : nat); 2 }` is rejected too: `int` does not fit `nat`, since a literal of
 type `int` may be negative. Annotating the vector instead, `(vec { 1; 2 } : vec nat)`,
 gives `vec nat`. `vec { vec {}; (vec { 1 } : vec nat) }` gives `vec vec nat`, since
-`vec empty` fits `vec nat`.
+`vec empty` fits `vec nat`. `vec { blob "a"; vec {} }` gives `vec vec nat8`, but
+`vec { blob "a"; (vec {} : vec reserved) }` is rejected: a blob does not fit `vec reserved`,
+though its bytes would.
 
 ### 6.4. Properties (Informative)
 

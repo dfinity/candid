@@ -28,7 +28,8 @@ import Candid.Text.Elaborate
 namespace Candid.Text
 
 /-- An inferred type (Section 6.1). The constructors but `written` are types that
-inference chose; `service` is `service {}` and `func` is `func () → ()`. -/
+inference chose; `service` is `service {}`, `func` is `func () → ()`, and `blob` is
+`vec nat8`, kept apart since a blob elaborates at `vec nat8` alone. -/
 inductive Inferred where
   | primitive (p : Primitive)
   | opt (t : Inferred)
@@ -39,6 +40,7 @@ inductive Inferred where
   | variant (fs : List (FieldId × Inferred))
   | service
   | func
+  | blob
   /-- An annotation's type, as written. -/
   | written (t : TypeExpression)
   deriving Repr, Inhabited
@@ -54,6 +56,7 @@ def Inferred.erase : Inferred → TypeExpression
   | .variant fs => .variant (eraseFields fs)
   | .service => .service []
   | .func => .func [] [] []
+  | .blob => .vec (.primitive .nat8)
   | .written t => t
 
 def eraseFields : List (FieldId × Inferred) → List (FieldId × TypeExpression)
@@ -102,6 +105,7 @@ def fits : Inferred → TypeExpression → Bool
   | .variant fs, .variant gs => fitsAlternatives fs gs
   | .service, .service _ => true
   | .func, .func .. => true
+  | .blob, .vec (.primitive .nat8) => true
   | _, _ => false
 
 /-- Each field of `fs` that `gs` has fits its type there; the others are ignored. -/
@@ -147,6 +151,7 @@ def join : Inferred → Inferred → Option Inferred
   | .opt t, .primitive .null => some (.opt t)
   | .opt t, .opt t' => (join t t').map .opt
   | .vec t, .vec t' => (join t t').map .vec
+  | .vec t, .blob | .blob, .vec t => if fits t (.primitive .nat8) then some .blob else none
   | .record fs, .record gs => do
     let shared ← joinFields fs gs true
     let rest ← onlyIn gs (fieldIds fs)
@@ -157,6 +162,7 @@ def join : Inferred → Inferred → Option Inferred
   | .primitive p, .primitive q => if p == q then some (.primitive p) else none
   | .service, .service => some .service
   | .func, .func => some .func
+  | .blob, .blob => some .blob
   | _, _ => none
 
 /-- The fields of `fs`, each joined with the field of `gs` with its id. A field `gs` does
@@ -188,7 +194,7 @@ def infer : Expression → Option Inferred
   | .null => some (.primitive .null)
   | .opt e => (infer e).map .opt
   | .vec es => do return .vec (← joinAll (.primitive .empty) (← inferList es))
-  | .blob _ => some (.vec (.primitive .nat8))
+  | .blob _ => some .blob
   | .record fs => (inferFields fs).map .record
   | .variant id e => (infer e).map fun t => .variant [(id, t)]
   | .principal _ => some (.primitive .principal)

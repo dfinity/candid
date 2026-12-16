@@ -31,7 +31,8 @@ use crate::expression::{Expression, ExpressionKind};
 use crate::interface::annotation;
 
 /// An inferred type (Section 6.1). The variants but [`Inferred::Written`] are types that
-/// inference chose; `Service` is `service {}` and `Func` is `func () → ()`.
+/// inference chose; `Service` is `service {}`, `Func` is `func () → ()`, and `Blob` is
+/// `vec nat8`, kept apart since a blob elaborates at `vec nat8` alone.
 enum Inferred {
     Primitive(Primitive),
     Opt(Box<Inferred>),
@@ -40,6 +41,7 @@ enum Inferred {
     Variant(BTreeMap<FieldId, Inferred>),
     Service,
     Func,
+    Blob,
     /// An annotation's type, as written.
     Written(Box<Written>),
 }
@@ -136,6 +138,10 @@ fn fits(table: &TypeTable, required: &mut Vec<Option<usize>>, t: &Inferred, s: S
         },
         Inferred::Service => matches!(lookup(s), Some(Composite::Service(_))),
         Inferred::Func => matches!(lookup(s), Some(Composite::Func { .. })),
+        Inferred::Blob => matches!(
+            lookup(s),
+            Some(Composite::Vec(Slot::Primitive(Primitive::Nat8)))
+        ),
     }
 }
 
@@ -172,6 +178,11 @@ fn join(t: Inferred, u: Inferred) -> Option<Inferred> {
         }
         (I::Opt(t), I::Opt(u)) => Some(I::Opt(Box::new(join(*t, *u)?))),
         (I::Vec(t), I::Vec(u)) => Some(I::Vec(Box::new(join(*t, *u)?))),
+        (I::Vec(t), I::Blob) | (I::Blob, I::Vec(t)) => {
+            // `nat8` is a primitive: no table is looked in.
+            let nat8 = Slot::Primitive(Primitive::Nat8);
+            fits(&TypeTable::default(), &mut Vec::new(), &t, nat8).then_some(I::Blob)
+        }
         (I::Record(t), I::Record(u)) => join_records(t, u).map(I::Record),
         (I::Variant(mut t), I::Variant(u)) => {
             for (id, u) in u {
@@ -186,6 +197,7 @@ fn join(t: Inferred, u: Inferred) -> Option<Inferred> {
         (I::Primitive(p), I::Primitive(q)) if p == q => Some(I::Primitive(p)),
         (I::Service, I::Service) => Some(I::Service),
         (I::Func, I::Func) => Some(I::Func),
+        (I::Blob, I::Blob) => Some(I::Blob),
         _ => None,
     }
 }
@@ -235,7 +247,7 @@ fn infer(e: &Expression) -> Result<Inferred, ReadError> {
             }
             Inferred::Vec(Box::new(joined))
         }
-        E::Blob(_) => Inferred::Vec(Box::new(Inferred::Primitive(Primitive::Nat8))),
+        E::Blob(_) => Inferred::Blob,
         E::Record(fields) => {
             let mut record = RecordType {
                 fields: BTreeMap::new(),
@@ -300,6 +312,7 @@ impl Assembler {
                 self.push(Composite::Variant(fs))
             }
             Inferred::Service => self.push(Composite::Service(Vec::new())),
+            Inferred::Blob => self.push(Composite::Vec(Slot::Primitive(Primitive::Nat8))),
             Inferred::Func => self.push(Composite::Func {
                 parameters: Vec::new(),
                 results: Vec::new(),
