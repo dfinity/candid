@@ -24,7 +24,8 @@
 //!   agrees with the vector's -- the same names, each denoting an equivalent type, and the
 //!   same form of service declaration (`lean/Spec/Did.md`, Section 7). And it reads every
 //!   `parse` vector's text at its types: rejected, not for a resource limit, or as its
-//!   values.
+//!   values. And every `infer` vector's text without types: rejected, not for a resource
+//!   limit, or as types each equivalent to the vector's, and its values.
 //!
 //! Like a runner, this reads strictly: an unknown key, kind or name is an error, never
 //! skipped.
@@ -114,6 +115,8 @@ fn conformance_vectors() {
         "coerce (values written, and read at to, alone and in context)",
         "parse (rejected)",
         "parse (values read; values written)",
+        "infer (rejected)",
+        "infer (types inferred; values read)",
         "did (rejected)",
         "did (interface)",
         "did (interface, with imports)",
@@ -302,6 +305,53 @@ fn ask(vector: &Value, rust: &mut Rust) -> Result<&'static str, String> {
             write(header, &values)
                 .map_err(|e| format!("the expected values cannot be written: {e}"))?;
             Ok("parse (values read; values written)")
+        }
+        "infer" => {
+            let v = obj(vector, &["id", "kind", "text", "expect"]);
+            let text = v["text"].as_str().ok_or("text")?;
+            let read = candid_syntax::read_arguments_without_types(
+                text,
+                &candid_syntax::Limits::default(),
+            );
+            if v["expect"] == "reject" {
+                return match read {
+                    Ok(read) => Err(format!("the text is read, as {read:?}")),
+                    Err(e) if e.rejection().is_resource_limit() => {
+                        Err(format!("rejected for a resource limit: {e}"))
+                    }
+                    Err(_) => Ok("infer (rejected)"),
+                };
+            }
+            let expect = obj(&v["expect"], &["types", "values"]);
+            let types = obj(&expect["types"], &["table", "roots"]);
+            let roots = types["roots"].as_array().ok_or("roots")?;
+            well_formed_types(&types["table"], roots.iter())?;
+            let header = read_header(&expect["types"])?;
+            let values = read_values(&expect["values"])?;
+            let got = read.map_err(|e| format!("the text is rejected: {e}"))?;
+            agree(got.types().len() == header.types().len(), || {
+                format!(
+                    "{} types inferred, not {}",
+                    got.types().len(),
+                    header.types().len()
+                )
+            })?;
+            for (i, (&ours, &theirs)) in got.types().iter().zip(header.types()).enumerate() {
+                let ours = got.table().root(ours).ok_or("our root does not resolve")?;
+                let theirs = header
+                    .table()
+                    .root(theirs)
+                    .ok_or("a root does not resolve")?;
+                agree(candid_types::is_equivalent(ours, theirs), || {
+                    format!("argument {i}'s type is not the expected one: {got:?}")
+                })?;
+            }
+            agree(got.values() == values.as_slice(), || {
+                format!("read as {got:?}")
+            })?;
+            write(header, &values)
+                .map_err(|e| format!("the expected values cannot be written: {e}"))?;
+            Ok("infer (types inferred; values read)")
         }
         "did" => {
             let keys: &[&str] = if vector.get("files").is_some() {

@@ -106,6 +106,8 @@ the source: [tools/test-did/](tools/test-did/) translates them into Lean with
 {"id":"...","kind":"decode","bytes":"4449444c...","types":<types>,"expect":"costly"},
 {"id":"...","kind":"parse","text":"(opt 5)","types":<types>,"expect":{"values":[<value>, ...]}},
 {"id":"...","kind":"parse","text":"(5)","types":<types>,"expect":"reject"},
+{"id":"...","kind":"infer","text":"(vec { null; opt 1 })","expect":{"types":<types>,"values":[<value>, ...]}},
+{"id":"...","kind":"infer","text":"(vec { 1; \"a\" })","expect":"reject"},
 {"id":"...","kind":"did","text":"type A = nat; service : {}","expect":{"interface":<interface>}},
 {"id":"...","kind":"did","text":"type A = A;","expect":"reject"},
 {"id":"...","kind":"did","text":"import \"a.did\";","files":[["a.did","type A = nat;"]],"expect":{"interface":<interface>}}
@@ -147,6 +149,12 @@ the format, so it changes in place.
   ([lean/Spec/TextValues.md](../lean/Spec/TextValues.md)), is the `values`, one per
   type, or is rejected. `types` is as for `decode`, with no environment of type
   definitions, so a type name in an annotation in the text is rejected.
+- **`infer`**: `text`, read without types
+  ([lean/Spec/TextValues.md](../lean/Spec/TextValues.md), Section 6), infers the
+  `types`, one per argument, and is the `values` at them, or is rejected. `types` is as
+  for `parse`. An implementation agrees if it infers types each *equivalent* to the
+  vector's, whatever table holds them, as for `did`, and reads the same values. Only an
+  implementation that reads text without types runs these.
 - **`did`**: `text`, read as a description ([lean/Spec/Did.md](../lean/Spec/Did.md)),
   means the `interface`, or is rejected. An `<interface>` is
   `{"table": [<entry>, ...], "types": [["<name>", <slot>], ...], "service": <service>}`:
@@ -271,7 +279,10 @@ workspace, not a member of the root one.
 A `decode` vector is asked through `IDLArgs::from_bytes_with_types`, and the result
 compared by encoding, as for `coerce`. A `parse` vector is asked the way `candid_parser`'s
 own test runner reads text: `candid_parser::parse_idl_args`, then
-`IDLArgs::annotate_types` with the parser's rules (`from_parser`). A panic is a
+`IDLArgs::annotate_types` with the parser's rules (`from_parser`). An `infer` vector is
+asked the way `didc encode` reads text without a description: `parse_idl_args`, then
+`IDLArgs::to_bytes`, which writes each value as it is at the types `IDLArgs::get_types`
+gives; the text is accepted if those bytes decode at those types. A panic is a
 disagreement. A `did` vector is written to a directory of its own, the text as
 `main.did` beside its `files`, and read with `candid_parser::check_file`, so imports
 resolve as they would on disk. An import of a file the vector does not hold is

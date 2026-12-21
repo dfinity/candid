@@ -87,6 +87,10 @@ def selfTest : IO UInt32 := do
       IO.println s!"FAIL  {v.id}: {d}"
       problems := problems + 1
   for v in all do
+    if let some d := v.assertion.completenessDisagreement then
+      IO.println s!"FAIL  {v.id}: {d}"
+      problems := problems + 1
+  for v in all do
     if let some d := v.assertion.onItsOwnDisagreement then
       IO.println s!"FAIL  {v.id}: {d}"
       problems := problems + 1

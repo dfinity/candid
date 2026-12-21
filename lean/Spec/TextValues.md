@@ -18,9 +18,10 @@ and elaborating that expression at a type into a value. Either step can reject t
 3. [Lexical Structure](#3-lexical-structure)
 4. [Expressions](#4-expressions)
 5. [Elaboration](#5-elaboration)
-6. [Conformance](#6-conformance)
-7. [Security Considerations](#7-security-considerations)
-8. [References](#8-references)
+6. [Inference](#6-inference)
+7. [Conformance](#7-conformance)
+8. [Security Considerations](#8-security-considerations)
+9. [References](#9-references)
 - [Appendix A. Textual Form of Principals](#appendix-a-textual-form-of-principals)
 - [Appendix B. Differences from candid 0.10 (Informative)](#appendix-b-differences-from-candid-010-informative)
 - [Appendix C. Examples (Informative)](#appendix-c-examples-informative)
@@ -34,7 +35,9 @@ This document defines:
 - the lexical structure of textual values ([Section 3](#3-lexical-structure));
 - the syntax of value expressions and of argument sequences ([Section 4](#4-expressions));
 - the meaning of an expression at a type: the value it denotes, or that it is rejected
-  ([Section 5](#5-elaboration)).
+  ([Section 5](#5-elaboration));
+- the types of text read without any, for an implementation that reads such text
+  ([Section 6](#6-inference)).
 
 The following are out of scope:
 
@@ -44,9 +47,6 @@ The following are out of scope:
 - **Printing.** This document does not say how an implementation prints a value as text.
   It does say which text reads back as a given value, which an implementation that
   prints values can use to check its printer.
-- **Reading text without a type.** An implementation MAY offer to read an expression
-  when no type is given, inferring one from the expression. This document does not
-  define that inference. Without a type, an expression has no meaning here.
 
 ### 1.2. Requirements Language
 
@@ -119,6 +119,14 @@ used twice.
 
 Elaboration is guided by the type, and gives literals their meaning. The literal `5`
 denotes `nat8(5)` at `nat8`, `int(5)` at `int`, and nothing at `float64` or `text`.
+
+Text read without types has its types inferred first, from the expression alone
+([Section 6](#6-inference)), and is then elaborated at them like any other:
+
+```
+expression ──infer──▶ t ──elaborate at t──▶ value of type t
+           (Section 6)     (Section 5)
+```
 
 Elaboration is not coercion. Coercion, defined in [TYPES], Section 6, converts a value of one
 type into a value of another, and is how a decoder takes binary data sent at one type
@@ -502,19 +510,161 @@ on the rules, to be proved about the reference model.
 - **Termination.** Elaboration recurses on the expression, so it terminates even at a
   recursive type.
 
-## 6. Conformance
+## 6. Inference
+
+An implementation MAY read text for which no types are given, as `didc` does when it
+encodes text without a description. Such an implementation MUST infer the types as this
+section says, and then elaborate the text at them as [Section 5](#5-elaboration) says.
+The text has the values that elaboration yields, at the types inferred. There is no
+other way to read a value: inference chooses types, and does not produce values.
+
+No types are given, so there is no environment of type definitions either. A type name
+in an annotation MUST be rejected, and every type in this section is finite.
+
+### 6.1. Inferred Types
+
+An inferred type is a type in which some parts are marked as **written**,
+`written(s)`: the type *s* of an annotation, as it was written. A written type is
+rigid. The text inside an annotation is elaborated at it ([Section 5.1](#51-annotations)),
+and only an equivalent type would accept it, so a written type joins only with a type
+that fits it, and stays written ([Section 6.3](#63-joining-types)). Once inference is
+done, the marks are erased: `written(s)` is the type *s*.
+
+A blob is marked too, as `blob`, which is erased to `vec nat8`. A blob elaborates at
+`vec nat8` and at `reserved` alone ([Section 5.5](#55-options-and-vectors)), where a
+vector of numbers would elaborate at any vector of a type that fits them, so the two
+join by different rules.
+
+### 6.2. Rules
+
+An expression *e* infers an inferred type *t*, written `e ⇒ t`:
+
+```
+intlit(z)                    ⇒ int
+floatlit(s, q)               ⇒ float64
+textlit(β)                   ⇒ text
+true, false                  ⇒ bool
+null                         ⇒ null
+opt e                        ⇒ opt t                      if e ⇒ t
+vec(e₁, …, eₙ)               ⇒ vec u                      if eᵢ ⇒ tᵢ for each i,
+                                                          and u = (…((empty ⊔ t₁) ⊔ t₂) … ⊔ tₙ)
+blob(β)                      ⇒ blob
+record{i₁ = e₁; …; iₙ = eₙ}  ⇒ record{i₁ : t₁; …; iₙ : tₙ}  if eₖ ⇒ tₖ for each k
+variant{i = e}               ⇒ variant{i : t}             if e ⇒ t
+principal(p)                 ⇒ principal
+service(p)                   ⇒ service {}
+func(p, m)                   ⇒ func () → ()
+(e : s)                      ⇒ written(s)
+```
+
+A vector's element type is the join of its elements' types, taken from the left; the
+join is defined in [Section 6.3](#63-joining-types). If a join is undefined, the text
+MUST be rejected. The empty vector infers `vec empty`.
+
+An annotation infers its type without looking at its expression. Whether the annotation
+holds is for elaboration to decide, as [Section 5.1](#51-annotations) requires.
+
+An argument sequence infers one type for each argument, and is then elaborated at them
+([Section 5.9](#59-argument-sequences)):
+
+```
+(e₁, …, eₙ) ⇒ (t₁, …, tₙ)    if eᵢ ⇒ tᵢ for each i
+```
+
+### 6.3. Joining Types
+
+The join `t ⊔ t'` of two inferred types is given by the first of these rules that
+applies. If none does, the join is undefined. Here `empty`, `null`, `opt`, `vec`,
+`record` and `variant` stand for types that are not written.
+
+```
+empty ⊔ t                 = t
+t ⊔ empty                 = t
+written(s) ⊔ t            = written(s)       if t fits s
+t ⊔ written(s)            = written(s)       if t fits s
+null ⊔ opt t              = opt t
+opt t ⊔ null              = opt t
+opt t ⊔ opt t'            = opt (t ⊔ t')
+vec t ⊔ vec t'            = vec (t ⊔ t')
+vec t ⊔ blob              = blob             if t fits nat8
+blob ⊔ vec t              = blob             if t fits nat8
+record{F} ⊔ record{G}     = record{H}
+variant{F} ⊔ variant{G}   = variant{F ∪ G, joining the alternatives they share}
+t ⊔ t                     = t                if t is a primitive type, service {},
+                                             func () → (), or blob
+```
+
+In the record rule, *H* has a field for each id of *F* or *G*. An id with type *t* in
+*F* and *t'* in *G* has type `t ⊔ t'`. An id in only one of them keeps its type *t*,
+which MUST accept `null`: `null`, an option type, or `written(s)` where *s* is `null`,
+`reserved` or an option type. A record without the field then elaborates with the field
+filled with `null` ([Section 5.6](#56-records-and-variants)). Otherwise the join is
+undefined.
+
+An inferred type *t* **fits** a type *s* when every expression that infers *t*
+elaborates at *s*, provided that it is well-annotated and its text literals are UTF-8.
+It is given by the first of these rules that applies, and does not hold if none does.
+Here `≡` is equivalence ([TYPES], Section 3.4).
+
+```
+empty      fits s                    for every s
+written(s') fits s                   if s' ≡ s
+t          fits reserved             for every other t
+null       fits s                    if s is null or an option type
+opt t      fits opt s                if t fits s
+vec t      fits vec s                if t fits s
+record{F}  fits record{G}            if each field of F that G has fits its type in G,
+                                     and each field of G that F lacks accepts null
+variant{F} fits variant{G}           if each alternative of F is in G, and fits its type there
+p          fits p                    if p is a primitive type
+service {} fits s                    if s is a service type
+func () → () fits s                  if s is a function type
+blob       fits vec nat8
+```
+
+A field of *F* that *G* lacks is ignored, as elaboration ignores it. A field of *G*
+accepts `null` if its type is `null`, `reserved` or an option type.
+
+So `vec { null; opt 1 }` infers `vec opt int`, and `vec { record {}; record { a = opt 1 } }`
+infers `vec record { a : opt int }`. `vec { 1; "a" }` is rejected, and so is
+`vec { record {}; record { a = 1 } }`, since `int` does not accept `null`.
+`vec { (1 : nat); 2 }` is rejected too: `int` does not fit `nat`, since a literal of
+type `int` may be negative. Annotating the vector instead, `(vec { 1; 2 } : vec nat)`,
+gives `vec nat`. `vec { vec {}; (vec { 1 } : vec nat) }` gives `vec vec nat`, since
+`vec empty` fits `vec nat`. `vec { blob "a"; vec {} }` gives `vec vec nat8`, but
+`vec { blob "a"; (vec {} : vec reserved) }` is rejected: a blob does not fit `vec reserved`,
+though its bytes would.
+
+### 6.4. Properties (Informative)
+
+- **Completeness.** If `e ⇒ t`, *e* is well-annotated and every text literal in it is
+  well-formed UTF-8, then `e ⇐ t` yields a value. Inference never chooses a type at
+  which its own text is rejected. The marks are what make this hold: without them,
+  `vec { (null : null); opt 1 }` would infer `vec opt int`, at which `(null : null)`
+  is rejected.
+- **Fitting.** `t fits s` holds exactly when `t ⊔ written(s)` is defined, and then every
+  expression that infers *t* elaborates at *s*.
+- **Termination.** Inference recurses on the expression, and the join on two finite
+  types.
+
+## 7. Conformance
 
 An implementation conforms to this document if, for every text and every type, it
 either rejects the text or yields the value given by [Sections 3 to 5](#3-lexical-structure),
 and it rejects only where those sections require it or where
-[Section 7](#7-security-considerations) permits it.
+[Section 8](#8-security-considerations) permits it.
+
+An implementation that reads text without types ([Section 6](#6-inference)) conforms
+if, for every text, it either rejects the text or infers the types given by that section
+and yields the values that elaboration at them gives, and rejects only as above.
 
 Conformance vectors of kind `parse`, each a text, its types and the expected values or
-a rejection, are written from the reference model in [lean/](../), whose
+a rejection, and of kind `infer`, each a text and the expected types and values or a
+rejection, are written from the reference model in [lean/](../), whose
 [Candid/Text/](../Candid/Text/) implements this document, and published under
 [conformance/](../../conformance/).
 
-## 7. Security Considerations
+## 8. Security Considerations
 
 Text values are often typed by people and are rarely hostile. They can still come from
 outside: a web interface may send typed text to a service that parses it. An
@@ -528,10 +678,22 @@ binary data in [BINARY], Section 9, and SHOULD bound the following:
 - **Float literals.** The exponent is unbounded. An implementation SHOULD round
   without computing 10 raised to the exponent: `1e999999999` rounds to infinity, and
   should take no more time to read than `1e999`.
+- **Missing fields.** A record expression is filled with `null` for each field of its
+  type that it lacks ([Section 5.6](#56-records-and-variants)), so a few bytes can stand
+  for a whole record type, many times over: `vec { record {}; … }` at a vector of
+  records with many optional fields. Read without types, the record type comes from the
+  text too ([Section 6](#6-inference)). An implementation SHOULD bound the values it
+  builds, and SHOULD check an annotation that elaboration ignores without building its
+  value.
+- **Inference.** Joining a vector's elements one at a time, each into a type that holds
+  every field and alternative seen so far, costs time quadratic in the vector in a
+  naïve implementation: `vec { variant { a }; variant { b }; … }` joins each element
+  into a variant type with one more alternative than the last. An implementation SHOULD
+  join in time near linear in the text.
 
-## 8. References
+## 9. References
 
-### 8.1. Normative References
+### 9.1. Normative References
 
 [BINARY]
 : "Candid Binary Format", [Binary.md](Binary.md). For resource limits.
@@ -567,7 +729,7 @@ binary data in [BINARY], Section 9, and SHOULD bound the following:
 [UNICODE]
 : The Unicode Consortium, "The Unicode Standard".
 
-### 8.2. Informative References
+### 9.2. Informative References
 
 [CANDID]
 : DFINITY, "Candid Specification", [spec/Candid.md](../../spec/Candid.md). The current
@@ -655,6 +817,9 @@ from 0.10 is a proposed change to 0.10, or a decision this draft still has to ma
 | `.5` | accepted | rejected |
 | A raw tab, line break, other C0 control character or U+007F in a text literal | accepted | rejected |
 | `record { query = 1 }` | rejected: `query` is a keyword | accepted: a field named `query` |
+| `(vec { null; opt 1 })` without types | rejected: a vector has its first element's type | `(vec opt int)` ([6.3](#63-joining-types)) |
+| `(vec { service "aaaaa-aa"; principal "aaaaa-aa" })` without types | accepted: each value is written as it is, and a principal's bytes are a service's | rejected: `principal` does not join `service {}` |
+| `(vec { (1 : nat); 2 })` without types | `(vec nat)`: an unannotated number takes the vector's type | rejected: `int` does not fit `nat` |
 
 `candid_parser` also builds a `String` from bytes that may not be UTF-8 before it checks
 them, which Rust's rules forbid, even when the check then rejects the literal.
