@@ -556,6 +556,19 @@ not yet proved.
       back as itself at its type, but a NaN, which no literal denotes
       (`lean/Spec/TextValues.md`, Appendix B.3); and every interface of a `did` vector,
       printed, reads back as an equivalent one.
+      As built: `print_description` and, behind `value`, `print_arguments` and
+      `print_value`. Field names are in neither a value nor a table, so a field is
+      printed by its id, `record { 5097222 = 1 }`, and a record whose ids are `0`, `1`,
+      … positionally; keeping names is a question for `candid_bindgen`. Values are not
+      annotated, so they read back at their types, not without. A float is printed as
+      Rust prints it, the shortest decimal that rounds back in its format, an infinity
+      as `1e999`, and a NaN as `nan`, which reads as nothing. A type no name denotes is
+      written where it is used, unless it is used twice -- a cycle reached from a name
+      is entered by such a type -- when it is named `t0`, `t1`, …, a name the interface
+      does not define, so the description is as large as the table. The `vectors` test
+      prints the values of every `parse`, `decode`, `coerce` and `infer` vector, 10,350
+      argument sequences, and the interface of every `did` vector, and reads each back;
+      5 have a NaN. A `nat` of a million bytes is printed in under a second.
    5. `bench/` reads `rust/bench`'s `.did` text.
 
    As built so far: descriptions, with imports. The lexer is a loop over the bytes, and

@@ -26,6 +26,10 @@
 //!   `parse` vector's text at its types: rejected, not for a resource limit, or as its
 //!   values. And every `infer` vector's text without types: rejected, not for a resource
 //!   limit, or as types each equivalent to the vector's, and its values.
+//! - `candid_syntax` prints, and reads back what it printed: every interface of a `did`
+//!   vector, as an equivalent one, and the values of every `parse`, `decode`, `coerce`
+//!   and `infer` vector, at their types, as themselves -- but a NaN, which no literal
+//!   denotes.
 //!
 //! Like a runner, this reads strictly: an unknown key, kind or name is an error, never
 //! skipped.
@@ -48,6 +52,17 @@ use rust_types::{Answer, RustType};
 struct Rust {
     types: Vec<RustType>,
     asked: BTreeMap<&'static str, usize>,
+}
+
+/// What was printed, and read back.
+#[derive(Default, Debug)]
+struct Printed {
+    /// Argument sequences printed, and read back as themselves.
+    values: usize,
+    /// Argument sequences with a NaN, which no literal denotes, not printed.
+    nan: usize,
+    /// Interfaces printed, and read back as equivalent ones.
+    interfaces: usize,
 }
 
 impl Rust {
@@ -84,6 +99,7 @@ fn conformance_vectors() {
         types: rust_types::all(),
         asked: BTreeMap::new(),
     };
+    let mut printed = Printed::default();
     let mut failures = Vec::new();
     for file in &files {
         let text = std::fs::read_to_string(file).unwrap();
@@ -92,7 +108,7 @@ fn conformance_vectors() {
         assert_eq!(suite["version"], 0, "{}", file.display());
         for vector in suite["vectors"].as_array().unwrap() {
             let id = vector["id"].as_str().unwrap();
-            match ask(vector, &mut rust) {
+            match ask(vector, &mut rust, &mut printed) {
                 Ok(kind) => *asked.entry(kind).or_default() += 1,
                 Err(e) => failures.push(format!("{}: {id}: {e}", file.display())),
             }
@@ -127,6 +143,11 @@ fn conformance_vectors() {
         );
     }
     println!("{asked:?}");
+    println!("{printed:?}");
+    assert!(
+        printed.values > 10_000 && printed.interfaces > 50,
+        "{printed:?}"
+    );
     // Every Rust type asked is the type of some vector's argument.
     let unasked: Vec<_> = rust
         .types
@@ -139,7 +160,7 @@ fn conformance_vectors() {
 }
 
 /// Ask one vector. Returns its kind on agreement.
-fn ask(vector: &Value, rust: &mut Rust) -> Result<&'static str, String> {
+fn ask(vector: &Value, rust: &mut Rust, printed: &mut Printed) -> Result<&'static str, String> {
     let kind = vector["kind"].as_str().ok_or("kind is not a string")?;
     match kind {
         "hash" => {
@@ -215,6 +236,11 @@ fn ask(vector: &Value, rust: &mut Rust) -> Result<&'static str, String> {
             agree(got == want, || {
                 format!("written at from and read at to: {got:?}")
             })?;
+            let (from, from_root) = checked_type(&v["from"])?;
+            reads_back(&from, &[from_root], &[read_value(&v["value"])?], printed)?;
+            if let Some(want) = &want {
+                reads_back(receiver.table(), receiver.types(), want, printed)?;
+            }
             in_context(
                 &v["from"],
                 &v["to"],
@@ -261,6 +287,7 @@ fn ask(vector: &Value, rust: &mut Rust) -> Result<&'static str, String> {
                 Ok(None) => return Err("a value does not coerce".into()),
                 Err(e) => return Err(format!("rejected: {e}")),
             }
+            reads_back(receiver.table(), receiver.types(), &values, printed)?;
             let written = write(receiver.clone(), &values)
                 .map_err(|e| format!("the expected values cannot be written: {e}"))?;
             // Where the receiver's header is the message's, nothing was coerced, and the
@@ -302,6 +329,7 @@ fn ask(vector: &Value, rust: &mut Rust) -> Result<&'static str, String> {
             let values = read_values(&obj(&v["expect"], &["values"])["values"])?;
             let got = read.map_err(|e| format!("the text is rejected: {e}"))?;
             agree(got == values, || format!("read as {got:?}"))?;
+            reads_back(header.table(), header.types(), &values, printed)?;
             write(header, &values)
                 .map_err(|e| format!("the expected values cannot be written: {e}"))?;
             Ok("parse (values read; values written)")
@@ -349,6 +377,7 @@ fn ask(vector: &Value, rust: &mut Rust) -> Result<&'static str, String> {
             agree(got.values() == values.as_slice(), || {
                 format!("read as {got:?}")
             })?;
+            reads_back(header.table(), header.types(), &values, printed)?;
             write(header, &values)
                 .map_err(|e| format!("the expected values cannot be written: {e}"))?;
             Ok("infer (types inferred; values read)")
@@ -386,6 +415,12 @@ fn ask(vector: &Value, rust: &mut Rust) -> Result<&'static str, String> {
             well_formed_types(&iface["table"], roots.into_iter())?;
             let interface = read.map_err(|e| format!("the description is rejected: {e}"))?;
             same_interface(&interface, iface)?;
+            // Printed, it reads back as an equivalent interface.
+            let text = candid_syntax::print_description(&interface);
+            let back = candid_syntax::read_description(&text, &candid_syntax::Limits::default())
+                .map_err(|e| format!("printed as {text:?}, which is rejected: {e}"))?;
+            same_interface(&back, iface).map_err(|e| format!("printed as {text:?}: {e}"))?;
+            printed.interfaces += 1;
             Ok(if v.get("files").is_some() {
                 "did (interface, with imports)"
             } else {
@@ -509,6 +544,46 @@ const NOT_SHORTEST: &[&str] = &[
     "prim.test.did: int: leb overlong (1s)",
     "prim.test.did: text: overlong length leb",
 ];
+
+/// `values`, of `types`, printed, read back at `types` as themselves -- but a NaN, which no
+/// literal denotes.
+fn reads_back(
+    table: &TypeTable,
+    types: &[Slot],
+    values: &[candid_value::Value],
+    printed: &mut Printed,
+) -> Result<(), String> {
+    if values.iter().any(has_nan) {
+        printed.nan += 1;
+        return Ok(());
+    }
+    let text = candid_syntax::print_arguments(values);
+    let limits = candid_syntax::Limits::default()
+        .with_digits(usize::MAX)
+        .with_values(u64::MAX);
+    match candid_syntax::read_arguments(&text, table, types, &limits) {
+        Ok(back) => {
+            agree(back == values, || {
+                format!("printed as {text:?}, which reads back as {back:?}")
+            })?;
+            printed.values += 1;
+            Ok(())
+        }
+        Err(e) => Err(format!("printed as {text:?}, which is rejected: {e}")),
+    }
+}
+
+fn has_nan(v: &candid_value::Value) -> bool {
+    use candid_value::Value as V;
+    match v {
+        V::Float32(f) => f.get().is_nan(),
+        V::Float64(f) => f.get().is_nan(),
+        V::Opt(v) | V::Variant(_, v) => has_nan(v),
+        V::Vec(vs) => vs.iter().any(has_nan),
+        V::Record(r) => r.fields().iter().any(|(_, v)| has_nan(v)),
+        _ => false,
+    }
+}
 
 /// Write `values` in a message with `header`.
 fn write(header: Header, values: &[candid_value::Value]) -> Result<Vec<u8>, String> {

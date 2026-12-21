@@ -512,3 +512,113 @@ mod directory {
         fs::remove_dir_all(&dir).unwrap();
     }
 }
+
+/// Printing, beyond reading back, which the vectors check: how a description is printed.
+mod printing {
+    use alloc::string::ToString;
+    use alloc::vec::Vec;
+
+    use candid_types::RawTypeTable;
+
+    use super::*;
+    use crate::{Interface, print_description};
+
+    /// Printed, `text` reads back as an interface printed the same.
+    fn printed(text: &str) -> String {
+        let printed = print_description(&read(text).unwrap());
+        assert_eq!(print_description(&read(&printed).unwrap()), printed);
+        printed
+    }
+
+    #[test]
+    fn descriptions() {
+        assert_eq!(printed(""), "");
+        assert_eq!(
+            printed(
+                "type list = opt record { head : nat; tail : list }; type l = list; \
+                 type v = variant { a; b : text }; type b = vec nat8; type p = record { nat; text }; \
+                 type f = func (nat, opt text) -> () query; \
+                 service : (l) -> { m : f; \"a b\" : (blob) -> () oneway; \"type\" : f }"
+            ),
+            format!(
+                "type list = opt record {{ {head} : nat; {tail} : list }};\n\
+                 type l = list;\n\
+                 type v = variant {{ {a}; {b_} : text }};\n\
+                 type b = blob;\n\
+                 type p = record {{ nat; text }};\n\
+                 type f = func (nat, opt text) -> () query;\n\
+                 service : (list) -> {{\n  \"a b\" : (blob) -> () oneway;\n  m : f;\n  \"type\" : f;\n}};\n",
+                head = hash_field_name("head"),
+                tail = hash_field_name("tail"),
+                a = hash_field_name("a").min(hash_field_name("b")),
+                b_ = hash_field_name("a").max(hash_field_name("b")),
+            )
+        );
+        // A service type in a type, and a service declaration that is a name.
+        assert_eq!(
+            printed(
+                "type s = service { m : () -> () }; type t = record { s; service {} }; service : s"
+            ),
+            "type s = service { m : () -> () };\n\
+             type t = record { s; service {} };\n\
+             service : s;\n"
+        );
+    }
+
+    #[test]
+    fn a_type_no_name_denotes_is_named_where_it_is_used_twice() {
+        let table = |entries: Vec<Composite>| RawTypeTable::from_entries(entries).check().unwrap();
+        let r = |i| Slot::Ref(TypeRef::new(i));
+        // Used twice: named once, not written out twice.
+        let shared = table(vec![
+            Composite::Record(vec![(FieldId::new(0), r(1)), (FieldId::new(1), r(1))]),
+            Composite::Record(vec![]),
+        ]);
+        let interface = Interface::from_parts(shared.clone(), vec![("a".to_string(), r(0))], None);
+        assert_eq!(
+            print_description(&interface),
+            "type a = record { t0; t0 };\ntype t0 = record {};\n"
+        );
+        // A name the interface defines is not taken.
+        let interface = Interface::from_parts(
+            shared,
+            vec![("t0".to_string(), r(0)), ("t1".to_string(), Slot::NAT)],
+            None,
+        );
+        assert_eq!(
+            print_description(&interface),
+            "type t0 = record { t2; t2 };\ntype t1 = nat;\ntype t2 = record {};\n"
+        );
+        // A cycle no name is on: named, so that it is written once.
+        let cycle = table(vec![Composite::Opt(r(0)), Composite::Vec(r(0))]);
+        let interface = Interface::from_parts(cycle, vec![("a".to_string(), r(1))], None);
+        let text = print_description(&interface);
+        assert_eq!(text, "type a = vec t0;\ntype t0 = opt t0;\n");
+        let back = read(&text).unwrap();
+        assert!(candid_types::is_equivalent(
+            back.get("a").unwrap(),
+            interface.get("a").unwrap()
+        ));
+        // In a service declaration, beside its initialization arguments.
+        let methods = table(vec![
+            Composite::Service(vec![("m".into(), r(1)), ("n".into(), r(1))]),
+            Composite::Func {
+                parameters: vec![],
+                results: vec![],
+                annotations: vec![],
+            },
+        ]);
+        let interface = Interface::from_parts(
+            methods,
+            vec![],
+            Some(ServiceDeclaration::Constructor {
+                arguments: vec![Slot::NAT],
+                service: r(0),
+            }),
+        );
+        assert_eq!(
+            print_description(&interface),
+            "type t0 = func () -> ();\nservice : (nat) -> {\n  m : t0;\n  n : t0;\n};\n"
+        );
+    }
+}
