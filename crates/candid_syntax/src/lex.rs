@@ -251,6 +251,15 @@ fn is_identifier_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_'
 }
 
+/// Whether `s` lexes as one identifier, not a keyword: whether a name can be written
+/// without quotes.
+pub(crate) fn is_identifier(s: &str) -> bool {
+    let mut bytes = s.bytes();
+    bytes.next().is_some_and(is_identifier_start)
+        && bytes.all(is_identifier_byte)
+        && Keyword::from_name(s).is_none()
+}
+
 /// The most an exponent's digits are read up to: far past any that a float's range needs,
 /// and far from overflowing when the scale of the digits is taken off.
 const EXPONENT_CEILING: i64 = 1 << 62;
