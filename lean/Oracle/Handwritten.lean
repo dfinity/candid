@@ -1067,7 +1067,16 @@ def decodeCoerceChecks : List Vector :=
   , expectDecode "4449444c 00 01 7d 05" (primitives [text]) none
       "decode: an argument that does not coerce rejects the message"
   , expectDecode "4449444c 00 01 7d 05" (typesOf do return [← intern (.opt text)]) (some [.null])
-      "decode: an argument that does not coerce at opt is null" ]
+      "decode: an argument that does not coerce at opt is null"
+    -- An empty vector coerces whatever its element types, at `vec nat8` as at any other:
+    -- an implementation that reads a blob as bytes must not ask for `vec nat8` first.
+  , expectDecode "4449444c 01 6d 7e 01 00 00" (typesOf do return [← intern (.vec nat8)])
+      (some [.vec []]) "decode: an empty vec bool at vec nat8"
+  , expectDecode "4449444c 01 6d 6f 01 00 00" (typesOf do return [← intern (.vec nat8)])
+      (some [.vec []]) "decode: an empty vec empty at vec nat8"
+  , expectDecode "4449444c 02 6d 7e 6e 00 01 01 01 00"
+      (typesOf do return [← intern (.opt (← intern (.vec nat8)))])
+      (some [.opt (.vec [])]) "decode: an empty vec bool in an opt, at opt vec nat8" ]
 
 /-- Future types: opcode `-25` (`67`), the first the spec leaves to the future. The
 table entry is the opcode, a length and that many bytes; a value is two lengths, `m`

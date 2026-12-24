@@ -58,6 +58,20 @@ const KNOWN: &[(&str, &str)] = &[
          method name is UTF-8",
     ),
     (
+        "decode: an empty vec bool at vec nat8",
+        "`de.rs` reads a value at `vec nat8` as a blob, and requires the message's type to \
+         be exactly `vec nat8` even when the vector is empty (#838)",
+    ),
+    (
+        "decode: an empty vec empty at vec nat8",
+        "`de.rs` reads a value at `vec nat8` as a blob, and requires the message's type to \
+         be exactly `vec nat8` even when the vector is empty (#838)",
+    ),
+    (
+        "decode: an empty vec bool in an opt, at opt vec nat8",
+        "as above, and the `opt` turns the rejection into `null` (#838)",
+    ),
+    (
         "decode: oneway function with a result",
         "`binary_parser.rs` does not check a decoded function type, so it accepts a \
          `oneway` function with results; the spec says that result list must be empty",
