@@ -328,6 +328,12 @@ What the runners have found, recorded so that they outlive the run that found th
   without checking that its method name is UTF-8.
   [lean/Spec/Binary.md](../lean/Spec/Binary.md) checks every value. Vector: `decode: a
   dropped function reference's method name is still checked`.
+- **`candid` 0.10 rejects an empty vector at `vec nat8` unless the message's type is
+  `vec nat8`.** The spec coerces vectors pointwise, so an empty one fits every vector
+  type, and 0.10 agrees at `vec nat16`. At `vec nat8` it reads a blob, and `de.rs`
+  compares the types before the length; under an `opt` the value becomes `null` (#838).
+  Vectors: `decode: an empty vec bool at vec nat8`, `decode: an empty vec empty at vec
+  nat8`, `decode: an empty vec bool in an opt, at opt vec nat8`.
 - **`candid` 0.10 bounds a principal at 29 bytes**, the Internet Computer's limit.
   [lean/Spec/Types.md](../lean/Spec/Types.md) now does too, so the two agree. Vectors:
   `decode: a principal of 30 bytes`, `decode: a service reference of 30 bytes`.
