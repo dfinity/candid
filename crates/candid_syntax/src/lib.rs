@@ -32,6 +32,12 @@
 //! text ──parse──▶ expressions ──infer──▶ types ──elaborate at them──▶ values
 //! ```
 //!
+//! And the other way, [`print_description`] prints an interface as a description, and
+//! with the `value` feature `print_arguments` prints values as text. Neither spec says
+//! how to print, only what text means; what is printed reads back, as an equivalent
+//! interface, and as the same values at their types. Field names are not kept, in a
+//! table or a value, so fields are printed by id.
+//!
 //! Nothing here recurses without a bound: the lexer is a loop, the parser's recursion is
 //! bounded by [`Limits::depth`], and every later step recurses only as deep as the parse.
 //!
@@ -60,6 +66,7 @@ mod lex;
 #[cfg(feature = "value")]
 mod number;
 mod parser;
+mod print;
 
 use alloc::borrow::ToOwned;
 
@@ -68,6 +75,9 @@ pub use directory::Directory;
 pub use error::{ReadError, Rejection, Span};
 pub use import::{Files, normalize};
 pub use interface::{Interface, ServiceDeclaration};
+pub use print::print_description;
+#[cfg(feature = "value")]
+pub use print::{print_arguments, print_value};
 
 /// Bounds on the resources reading text may take (`lean/Spec/Did.md`, Section 8, and
 /// `lean/Spec/TextValues.md`, Section 7). Each is a resource limit: text that runs into one

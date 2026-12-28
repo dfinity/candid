@@ -689,3 +689,187 @@ mod without_types {
         assert!(read_arguments(reached, &t, &[OPT_NAT], &limits(1)).is_err());
     }
 }
+
+/// Printing, beyond reading back, which the vectors check: how values are printed, and
+/// the values no vector has.
+mod printing {
+    use alloc::boxed::Box;
+    use alloc::string::ToString;
+
+    use candid_types::hash_field_name;
+    use candid_value::{Float32, Float64, Int, Nat, Principal, Record};
+
+    use super::*;
+    use crate::{print_arguments, print_value};
+
+    /// `value` printed, read back at `t` as itself.
+    fn reads_back(value: &Value, table: &TypeTable, t: Slot) -> String {
+        let text = print_arguments(core::slice::from_ref(value));
+        assert_eq!(
+            read_at(&text, table, &[t]),
+            Ok(vec![value.clone()]),
+            "{text}"
+        );
+        print_value(value)
+    }
+
+    #[test]
+    fn primitives() {
+        let at = |v: Value, t: Slot| reads_back(&v, &table(vec![]), t);
+        assert_eq!(print_arguments(&[]), "()");
+        assert_eq!(at(Value::Null, Slot::NULL), "null");
+        assert_eq!(at(Value::Null, Slot::RESERVED), "null");
+        assert_eq!(at(Value::Bool(false), Slot::BOOL), "false");
+        assert_eq!(at(Value::Nat(Nat::from(5u8)), Slot::NAT), "5");
+        assert_eq!(at(Value::Int(Int::from(-5i8)), Slot::INT), "-5");
+        assert_eq!(at(Value::Nat8(255), Slot::NAT8), "255");
+        assert_eq!(
+            at(Value::Int64(i64::MIN), Slot::INT64),
+            "-9223372036854775808"
+        );
+        let big = "123456789012345678901234567890";
+        assert_eq!(at(Value::Nat(big.parse().unwrap()), Slot::NAT), big);
+        // The shortest decimal that rounds back, in each format: a `float32`'s `0.1` is
+        // not a `float64`'s.
+        assert_eq!(at(Value::Float32(Float32::new(0.1)), Slot::FLOAT32), "0.1");
+        assert_eq!(at(Value::Float64(Float64::new(0.1)), Slot::FLOAT64), "0.1");
+        assert_eq!(at(Value::Float64(Float64::new(1.0)), Slot::FLOAT64), "1.0");
+        assert_eq!(
+            at(Value::Float64(Float64::new(-0.0)), Slot::FLOAT64),
+            "-0.0"
+        );
+        assert_eq!(
+            at(Value::Float64(Float64::new(1e16)), Slot::FLOAT64),
+            "1e16"
+        );
+        assert_eq!(
+            at(Value::Float64(Float64::new(5e-324)), Slot::FLOAT64),
+            "5e-324"
+        );
+        assert_eq!(
+            at(Value::Float32(Float32::new(f32::MAX)), Slot::FLOAT32),
+            "3.4028235e38"
+        );
+        assert_eq!(
+            at(Value::Float32(Float32::new(f32::INFINITY)), Slot::FLOAT32),
+            "1e999"
+        );
+        assert_eq!(
+            at(
+                Value::Float64(Float64::new(f64::NEG_INFINITY)),
+                Slot::FLOAT64
+            ),
+            "-1e999"
+        );
+        // No literal denotes a NaN.
+        assert_eq!(print_value(&Value::Float64(Float64::new(f64::NAN))), "nan");
+        assert!(read("(nan)", &[Slot::FLOAT64]).is_err());
+        // Control characters are escaped; every other character is as it is.
+        assert_eq!(
+            at(
+                Value::Text("a\"\\\n\r\t\0\u{7f}\u{85}é😀".into()),
+                Slot::TEXT
+            ),
+            "\"a\\\"\\\\\\n\\r\\t\\u{0}\\u{7f}\u{85}é😀\""
+        );
+        let p = Principal::management_canister();
+        assert_eq!(
+            at(Value::Principal(p.into()), Slot::PRINCIPAL),
+            "principal \"aaaaa-aa\""
+        );
+    }
+
+    #[test]
+    fn composites() {
+        let t = table(vec![
+            Composite::Opt(Slot::Ref(TypeRef::new(1))),
+            Composite::Opt(Slot::NAT),
+            Composite::Vec(Slot::NAT8),
+            Composite::Record(vec![]),
+            Composite::Record(vec![
+                (FieldId::new(0), Slot::NAT),
+                (FieldId::new(1), Slot::TEXT),
+            ]),
+            Composite::Record(vec![(FieldId::new(1), Slot::NAT)]),
+            Composite::Variant(vec![
+                (FieldId::new(5), Slot::NULL),
+                (FieldId::new(6), Slot::NAT),
+            ]),
+            Composite::Vec(Slot::NAT),
+            Composite::Service(vec![]),
+            Composite::Func {
+                parameters: vec![],
+                results: vec![],
+                annotations: vec![],
+            },
+        ]);
+        let r = |i| Slot::Ref(TypeRef::new(i));
+        let nat = |n: u8| Value::Nat(Nat::from(n));
+        let at = |v: Value, s: Slot| reads_back(&v, &t, s);
+        assert_eq!(
+            at(Value::Opt(Value::Opt(nat(1).into()).into()), r(0)),
+            "opt opt 1"
+        );
+        assert_eq!(at(Value::Opt(Value::Null.into()), r(0)), "opt null");
+        assert_eq!(
+            at(Value::Blob(b"a\"\\\0\xff ~\x7f".to_vec()), r(2)),
+            "blob \"a\\\"\\\\\\00\\ff ~\\7f\""
+        );
+        assert_eq!(at(Value::Vec(vec![nat(1), nat(2)]), r(7)), "vec { 1; 2 }");
+        assert_eq!(at(Value::Vec(vec![]), r(7)), "vec {}");
+        assert_eq!(at(Value::Record(Record::new()), r(3)), "record {}");
+        let fields = |fs: Vec<(u32, Value)>| {
+            Value::Record(
+                Record::from_fields(fs.into_iter().map(|(i, v)| (FieldId::new(i), v))).unwrap(),
+            )
+        };
+        assert_eq!(
+            at(
+                fields(vec![(0, nat(1)), (1, Value::Text("a".into()))]),
+                r(4)
+            ),
+            "record { 1; \"a\" }"
+        );
+        // Not from 0: labelled.
+        assert_eq!(at(fields(vec![(1, nat(1))]), r(5)), "record { 1 = 1 }");
+        assert_eq!(
+            at(Value::Variant(FieldId::new(5), Value::Null.into()), r(6)),
+            "variant { 5 }"
+        );
+        assert_eq!(
+            at(Value::Variant(FieldId::new(6), nat(0).into()), r(6)),
+            "variant { 6 = 0 }"
+        );
+        let p = || Box::new(Principal::management_canister());
+        assert_eq!(at(Value::Service(p()), r(8)), "service \"aaaaa-aa\"");
+        assert_eq!(
+            at(Value::Func(p(), "m".into()), r(9)),
+            "func \"aaaaa-aa\".m"
+        );
+        // A method name that is not an identifier is quoted.
+        assert_eq!(
+            at(Value::Func(p(), "a b".into()), r(9)),
+            "func \"aaaaa-aa\".\"a b\""
+        );
+        assert_eq!(
+            at(Value::Func(p(), "record".into()), r(9)),
+            "func \"aaaaa-aa\".\"record\""
+        );
+        let two = print_arguments(&[nat(1), Value::Text("x".to_string())]);
+        assert_eq!(two, "(1, \"x\")");
+        // A field named in the text is printed by its id.
+        let named = read_at(
+            "(record { a = 1 })",
+            &table(vec![Composite::Record(vec![(
+                hash_field_name("a"),
+                Slot::NAT,
+            )])]),
+            &[Slot::Ref(TypeRef::new(0))],
+        )
+        .unwrap();
+        assert_eq!(
+            print_arguments(&named),
+            format!("(record {{ {} = 1 }})", hash_field_name("a"))
+        );
+    }
+}

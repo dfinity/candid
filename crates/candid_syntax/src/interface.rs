@@ -69,6 +69,21 @@ impl ServiceDeclaration {
 }
 
 impl Interface {
+    /// An interface of these parts, as given: for tests, of a table no description
+    /// flattens to.
+    #[cfg(test)]
+    pub(crate) fn from_parts(
+        table: TypeTable,
+        types: Vec<(String, Slot)>,
+        service: Option<ServiceDeclaration>,
+    ) -> Interface {
+        Interface {
+            table,
+            types,
+            service,
+        }
+    }
+
     /// The table every slot of the interface is in.
     pub fn table(&self) -> &TypeTable {
         &self.table
