@@ -77,6 +77,29 @@ fn parse_string_literals() {
 }
 
 #[test]
+fn printed_text_round_trips() {
+    let check = |text: &str| {
+        let args = IDLArgs::new(&[IDLValue::Text(text.to_owned())]);
+        assert_eq!(parse_args(&args.to_string()), args);
+        assert_eq!(parse_args(&format!("{args:?}")), args);
+    };
+    for byte in 0..=127u8 {
+        check(&char::from(byte).to_string());
+    }
+    for text in ["\u{0}1", "\u{0}a", "\0\0", r"\0", "\\0\0\\0"] {
+        check(text);
+    }
+}
+
+#[test]
+fn printed_text_round_trips_in_large_vectors() {
+    // The pretty-printer falls back to Debug for long vectors.
+    let text = IDLValue::Text("\u{0}1".to_owned());
+    let args = IDLArgs::new(&[IDLValue::Vec(vec![text; 11])]);
+    assert_eq!(parse_args(&args.to_string()), args);
+}
+
+#[test]
 fn parse_more_literals() {
     let mut args =
         parse_args("(true, null, 4_2, \"哈哈\", \"string with whitespace\", 0x2a, -42, false)");
