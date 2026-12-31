@@ -394,6 +394,21 @@ pub mod value {
     // TODO config this
     const MAX_ELEMENTS_FOR_PRETTY_PRINT: usize = 10;
 
+    fn quote_text(text: &str) -> String {
+        let mut quoted = String::with_capacity(text.len() + 2);
+        quoted.push('"');
+        // Candid byte escapes need two hex digits. Split before escaping so a
+        // literal backslash followed by '0' stays intact.
+        for (i, part) in text.split('\0').enumerate() {
+            if i != 0 {
+                quoted.push_str(r"\00");
+            }
+            quoted.extend(part.escape_debug());
+        }
+        quoted.push('"');
+        quoted
+    }
+
     impl fmt::Display for IDLArgs {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             write!(f, "{}", pp_args(self).pretty(80))
@@ -493,6 +508,7 @@ pub mod value {
                 Int64(n) => write!(f, "{} : int64", pp_num_str(&n.to_string())),
                 Float32(_) => write!(f, "{} : float32", number_to_string(self)),
                 Float64(_) => write!(f, "{} : float64", number_to_string(self)),
+                Text(s) if s.contains('\0') => f.write_str(&quote_text(s)),
                 Text(s) => write!(f, "{s:?}"),
                 None => write!(f, "null"),
                 Reserved => write!(f, "null : reserved"),
@@ -612,7 +628,7 @@ pub mod value {
             return RcDoc::as_string(format!("{v:?}"));
         }
         match v {
-            Text(ref s) => RcDoc::as_string(format!("\"{}\"", s.escape_debug())),
+            Text(ref s) => RcDoc::text(quote_text(s)),
             Opt(v) if has_type_annotation(v) => {
                 kwd("opt").append(enclose("(", pp_value(depth - 1, v), ")"))
             }
